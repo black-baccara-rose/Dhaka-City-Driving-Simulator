@@ -27,7 +27,7 @@ export const useGameStore = create<GameState>((set) => ({
   screen: 'menu',
   cameraMode: 'third',
   quality: 'medium',
-  trafficDensity: 18,
+  trafficDensity: 26,
   volume: 0.7,
   cameraSensitivity: 1,
   renderDistance: 1400,

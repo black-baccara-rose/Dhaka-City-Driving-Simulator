@@ -58,7 +58,7 @@ export default function App() {
         shadows
         dpr={dpr}
         gl={{ antialias: quality !== 'low', powerPreference: 'high-performance' }}
-        camera={{ fov: 62, near: 0.1, far: 4000, position: [420, 200, 420] }}
+        camera={{ fov: 62, near: 0.1, far: 5000, position: [-60, 200, 480] }}
       >
         <Scene network={network} />
       </Canvas>
