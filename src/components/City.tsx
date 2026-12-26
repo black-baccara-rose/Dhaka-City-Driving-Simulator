@@ -63,7 +63,14 @@ export default function City({ network }: { network: UttaraNetwork }) {
       nodeHalf.set(e.a, Math.max(nodeHalf.get(e.a) ?? 0, hw));
       nodeHalf.set(e.b, Math.max(nodeHalf.get(e.b) ?? 0, hw));
     }
-    const junctionInset = (nodeId: string, fallback: number) => (nodeHalf.get(nodeId) ?? fallback / 2) + 1.6;
+    const nodeDeg = new Map<string, number>();
+    for (const e of network.edges) {
+      nodeDeg.set(e.a, (nodeDeg.get(e.a) ?? 0) + 1);
+      nodeDeg.set(e.b, (nodeDeg.get(e.b) ?? 0) + 1);
+    }
+    // degree-2 nodes are plain bends along a road, not junctions: dashes/sidewalks flow through them
+    const junctionInset = (nodeId: string, fallback: number) =>
+      (nodeDeg.get(nodeId) ?? 0) >= 3 ? (nodeHalf.get(nodeId) ?? fallback / 2) + 1.6 : 1.5;
     for (const e of network.edges) {
       const dx = e.bx - e.ax, dz = e.bz - e.az;
       const len = Math.hypot(dx, dz); if (len < 1) continue;
@@ -86,7 +93,7 @@ export default function City({ network }: { network: UttaraNetwork }) {
         const t = d / len, side = Math.floor(d / 46) % 2 === 0 ? 1 : -1;
         lampPts.push({ x: e.ax + dx * t + rx * (e.width / 2 + 1.7) * side, z: e.az + dz * t + rz * (e.width / 2 + 1.7) * side });
       }
-      if (e.avenue) {
+      { // centre-line dashes on ALL ground roads (avenues + branch/sector roads)
         const inA = junctionInset(e.a, e.width), inB = junctionInset(e.b, e.width);
         for (let d = 5; d < len - 4; d += 9) {
           if (d < inA + 3 || len - d < inB + 3) continue; // keep dashes out of junctions (no white bars)
