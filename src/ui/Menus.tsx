@@ -143,7 +143,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             <p className="note" style={{ fontSize: 13.5 }}>
               <b>Dhaka City Driving Simulator</b> — built with React 19, TypeScript, Three.js (React Three Fiber) and Rapier physics.<br /><br />
               Made by <a href="https://mdhh-group.netlify.app/" target="_blank" rel="noreferrer"><b>MDHH GROUP</b></a> — AI-Powered Creative Studio, Dhaka.<br /><br />
-              Main-menu theme song: MP3 via Google Drive — <a href={THEME_URL} target="_blank" rel="noreferrer">open file ↗</a> (toggle it in Settings).<br /><br />
+              Main-menu theme song: <b>Tokyo Ronin – Japanese Underground Boom Bap</b> (MP3 in public/maps/uttara) — <a href={THEME_URL} target="_blank" rel="noreferrer">open file ↗</a> (toggle it in Settings).<br /><br />
               Road layout digitized from the supplied <b>road_network.png</b> (Uttara road network) with <span className="kbd">scripts/digitize-road-network.py</span>. Exact OpenStreetMap geometry can be regenerated any time with <span className="kbd">scripts/extract-uttara.mjs</span> (© OpenStreetMap contributors, ODbL 1.0).<br /><br />
               Traffic includes cars, buses, CNG auto-rickshaws, cycle rickshaws and motorcycles. Traffic lights cycle NS/EW every 30 seconds.
             </p>

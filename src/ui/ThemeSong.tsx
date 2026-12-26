@@ -2,18 +2,19 @@ import { useEffect, useState } from 'react';
 import { useGameStore } from '../stores/useGameStore';
 
 /**
- * Main-menu theme song: the user's MP3 on Google Drive.
- * Direct-download URL for drive file 1Xf0JY8w-03G-dicZp17uOogrEQbjQSDV
- * (shared as "anyone with the link"). Played through a same-document
- * HTMLAudio element, so the first click/keypress in the menu counts as a
- * user gesture for it (unlike cross-origin embeds): the track starts
- * muted-autoplay when the menu opens and unmutes on that first tap.
+ * Main-menu theme song: the user's MP3 shipped inside the project at
+ * public/maps/uttara/Tokyo Ronin – Japanese Underground Boom Bap.mp3
+ * (served at maps/uttara/... like the map GeoJSONs). Played through a
+ * same-document HTMLAudio element, so the first click/keypress in the menu
+ * counts as a user gesture for it (unlike cross-origin embeds): the track
+ * starts muted-autoplay when the menu opens and unmutes on that first tap.
  * The audio element is a module singleton, so switching menu tabs pauses
  * and returning resumes the same track instead of restarting it.
  */
-export const THEME_MP3_URL = 'https://drive.google.com/uc?export=download&id=1Xf0JY8w-03G-dicZp17uOogrEQbjQSDV';
-export const THEME_URL = 'https://drive.google.com/file/d/1Xf0JY8w-03G-dicZp17uOogrEQbjQSDV/view?usp=sharing';
-export const THEME_TITLE = 'Main Menu Theme Song (MP3)';
+export const THEME_MP3_FILE = 'Tokyo Ronin – Japanese Underground Boom Bap.mp3';
+export const THEME_MP3_URL = `maps/uttara/${encodeURIComponent(THEME_MP3_FILE)}`;
+export const THEME_URL = THEME_MP3_URL;
+export const THEME_TITLE = 'Tokyo Ronin – Japanese Underground Boom Bap';
 
 let sharedAudio: HTMLAudioElement | null = null;
 let gestureDone = false; // true after the first click/keypress in the menu
@@ -82,7 +83,7 @@ export default function ThemeSong() {
   }, [enabled]);
 
   const status = failed
-    ? '⚠️ MP3 load failed — use the Drive link below'
+    ? '⚠️ MP3 load failed — use the file link below'
     : !enabled
       ? 'music off'
       : unmuted
@@ -97,7 +98,7 @@ export default function ThemeSong() {
       </div>
       <div className="theme-title">“{THEME_TITLE}” — plays automatically in the menu</div>
       {failed && (
-        <a className="theme-link" href={THEME_URL} target="_blank" rel="noreferrer">▶ Open the MP3 on Google Drive ↗</a>
+        <a className="theme-link" href={THEME_URL} target="_blank" rel="noreferrer">▶ Open the MP3 file ↗</a>
       )}
       <div className="theme-btns">
         <button
