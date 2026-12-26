@@ -14,9 +14,13 @@ function hold(code: string) {
   };
 }
 
+const shift = (dir: number) => (e: any) => { e.preventDefault(); playerRef.gearShiftRequest += dir; };
+
 export default function HUD({ network }: { network: UttaraNetwork }) {
   const speed = useGameStore((s) => s.speedKmh);
   const gear = useGameStore((s) => s.gear);
+  const rpm = useGameStore((s) => s.rpm);
+  const transmission = useGameStore((s) => s.transmission);
   const fuel = useGameStore((s) => s.fuel);
   const damage = useGameStore((s) => s.damage);
   const damageEnabled = useGameStore((s) => s.damageEnabled);
@@ -24,8 +28,11 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
   const towed = useGameStore((s) => s.towed);
   const fps = useGameStore((s) => s.fps);
   const cam = useGameStore((s) => s.cameraMode);
+  const odo = useGameStore((s) => s.odometerKm);
+  const topSpeed = useGameStore((s) => s.topSpeedKmh);
   const set = useGameStore((s) => s.set);
   const angle = -120 + Math.min(240, (speed / 140) * 240);
+  const shiftNow = rpm >= 88 && gear !== 'R' && gear !== 'N' && gear !== '4';
 
   return (
     <div className="hud">
@@ -34,6 +41,10 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
       </div>
       <div className="topright">
         <div className="chip" title="Frames per second">{fps} FPS</div>
+        <button className="chip" title="Transmission — click to toggle Auto/Manual (E/Q or mouse wheel shifts in manual)"
+          onClick={() => set({ transmission: transmission === 'auto' ? 'manual' : 'auto' })}>
+          ⚙️ {transmission === 'auto' ? 'Auto 4AT' : 'Manual 4MT'} <span className="kbd">E/Q</span>
+        </button>
         <div className="chip" title="Camera mode (C)">{cam === 'first' ? '🚗 Cockpit' : '🎥 Chase'} <span className="kbd">C</span></div>
         <button className="chip" onClick={() => { playerRef.resetRequested = true; }} title="Reset vehicle (R)">↺ Reset</button>
         <button className="chip" onClick={() => set({ screen: 'paused' })} title="Pause (Esc)">⏸</button>
@@ -44,13 +55,15 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
         <button className="tbtn" {...hold('KeyD')}>▶</button>
       </div>
       <div className="touch right">
+        <button className="tbtn gearbtn" title="Shift down (Q)" onPointerDown={shift(-1)}>−</button>
+        <button className="tbtn gearbtn" title="Shift up (E)" onPointerDown={shift(1)}>+</button>
         <button className="tbtn" {...hold('Space')}>≡</button>
         <button className="tbtn" style={{ background: 'rgba(160,30,40,.55)' }} {...hold('KeyS')}>▼</button>
         <button className="tbtn" style={{ background: 'rgba(0,106,78,.55)' }} {...hold('KeyW')}>▲</button>
       </div>
 
       <div className="help-hint">
-        <span className="kbd">W</span> drive · <span className="kbd">S</span> brake/reverse · <span className="kbd">A</span><span className="kbd">D</span> steer · <span className="kbd">Space</span> handbrake · <span className="kbd">C</span> camera · <span className="kbd">H</span> horn · <span className="kbd">R</span> reset · <span className="kbd">Esc</span> pause
+        <span className="kbd">W</span> drive · <span className="kbd">S</span> brake/reverse · <span className="kbd">A</span><span className="kbd">D</span> steer · <span className="kbd">E</span>/<span className="kbd">Q</span> gear up/down · <span className="kbd">Space</span> handbrake · <span className="kbd">C</span> camera · <span className="kbd">H</span> horn · <span className="kbd">R</span> reset · <span className="kbd">Esc</span> pause
       </div>
 
       <div className="speedo">
@@ -65,11 +78,15 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
         </svg>
         <div className="num">{speed}</div>
         <div className="unit">KM/H</div>
-        <div className="gearbox">
-          {(['P', 'R', 'N', 'D'] as const).map((g) => (
-            <div key={g} className={`gear ${gear === g ? 'on' + (g === 'R' ? ' rev' : '') : ''}`}>{g}</div>
+        <div className="gearbox" title={transmission === 'auto' ? 'Automatic gearbox — press E/Q to take manual control' : 'Manual gearbox — E / mouse-wheel up, Q down'}>
+          {(['N', 'R', '1', '2', '3', '4'] as const).map((g) => (
+            <div key={g} className={`gear ${gear === g ? 'on' + (g === 'R' ? ' rev' : '') + (shiftNow && g === gear ? ' shift' : '') : ''}`}>{g}</div>
           ))}
         </div>
+        <div className="rpmbar" title="Engine revs — flashes when you should shift up">
+          <div style={{ width: `${rpm}%`, background: rpm >= 88 ? '#f42a41' : rpm >= 68 ? '#e8b93a' : '#2fbf71' }} />
+        </div>
+        <div className="rpmlabel">RPM {rpm}%{shiftNow ? ' — SHIFT UP! ⬆' : ''}</div>
         <div className="fuelbar"><div style={{ width: `${fuel}%` }} /></div>
         <div className="fuellabel">{towed ? '🚛 TOWING TO NEAREST FUEL PUMP…' : refuelling ? '⛽ REFUELLING + REPAIRING…' : <>⛽ FUEL {fuel}%{fuel === 0 ? ' — EMPTY! tow truck coming…' : ''}</>}</div>
         {damageEnabled && (
@@ -82,6 +99,7 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
             </div>
           </>
         )}
+        <div className="fuellabel" title="Session statistics">🧭 TRIP {odo.toFixed(1)} km · 🏁 TOP {topSpeed} km/h</div>
       </div>
     </div>
   );

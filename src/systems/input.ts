@@ -6,6 +6,8 @@ export const input = {
   left: () => has('KeyA') || has('ArrowLeft'),
   right: () => has('KeyD') || has('ArrowRight'),
   handbrake: () => has('Space'),
+  shiftUpHeld: () => has('KeyE') || has('PageUp'),
+  shiftDownHeld: () => has('KeyQ') || has('PageDown'),
 };
 export function installKeyboard() {
   const down = (e: KeyboardEvent) => {

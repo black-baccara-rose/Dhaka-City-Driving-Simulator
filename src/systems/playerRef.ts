@@ -13,6 +13,11 @@ export const playerRef = {
   damage: 0, // 0..100
   refuelling: false,
   towed: false, // true while the tow truck is moving the car
+  gear: 1, // current forward gear 1..4
+  gearShiftRequest: 0, // +1 shift up / -1 shift down, consumed by PlayerCar each frame
+  rpm: 0.08, // 0..1 normalised engine revs (derived from gear + speed)
+  distanceM: 0, // odometer
+  topSpeedKmh: 0,
   fps: 60,
   frameCount: 0,
 };

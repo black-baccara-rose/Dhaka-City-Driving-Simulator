@@ -51,6 +51,18 @@ class SoundEngine {
     this.engineFilter.frequency.setTargetAtTime(320 + rpmNorm * 900 + load * 300, t, 0.08);
     this.engineGain.gain.setTargetAtTime(this.muted ? 0 : this.volume * (0.045 + rpmNorm * 0.05 + load * 0.05), t, 0.1);
   }
+  /** Short gearbox clunk/blip played on every shift (intensity 1 = upshift, 0.5 = auto downshift). */
+  shift(intensity = 1) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx; const t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.type = 'square';
+    o.frequency.setValueAtTime(170, t);
+    o.frequency.exponentialRampToValueAtTime(65, t + 0.08);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(this.volume * 0.11 * intensity, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
+    o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + 0.15);
+  }
   horn() {
     if (!this.ctx || this.muted) return;
     const ctx = this.ctx; const t = ctx.currentTime;
