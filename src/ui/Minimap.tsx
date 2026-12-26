@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UttaraNetwork } from '../maps/types';
 import { playerRef, trafficDots } from '../systems/playerRef';
 import { useGameStore } from '../stores/useGameStore';
+import { getFuelStations } from '../components/fuelStations';
 
 export default function Minimap({ network }: { network: UttaraNetwork }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -9,6 +10,7 @@ export default function Minimap({ network }: { network: UttaraNetwork }) {
   const zoom = useGameStore((s) => s.minimapZoom);
   const set = useGameStore((s) => s.set);
   const zoomRef = useRef(zoom); zoomRef.current = zoom;
+  const fuelStations = useMemo(() => getFuelStations(network), [network]);
   const lastName = useRef(0);
 
   useEffect(() => {
@@ -36,6 +38,16 @@ export default function Minimap({ network }: { network: UttaraNetwork }) {
         g.strokeStyle = e.avenue ? '#d8d3b8' : '#9aa48f';
         g.lineWidth = Math.max(1, e.width * s * 0.8);
         g.beginPath(); g.moveTo(X(e.ax), Y(e.az)); g.lineTo(X(e.bx), Y(e.bz)); g.stroke();
+      }
+      // fuel stations
+      for (const fs of fuelStations) {
+        const fx = X(fs.x), fy = Y(fs.z);
+        if (fx < -8 || fy < -8 || fx > W + 8 || fy > H + 8) continue;
+        g.fillStyle = '#19b5e6';
+        g.beginPath(); g.arc(fx, fy, 5, 0, 7); g.fill();
+        g.strokeStyle = '#fff'; g.lineWidth = 1.4; g.stroke();
+        g.fillStyle = '#fff'; g.font = 'bold 7px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText('F', fx, fy + 0.5);
       }
       // traffic
       g.fillStyle = '#ffb400';

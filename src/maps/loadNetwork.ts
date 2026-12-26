@@ -95,12 +95,20 @@ function buildingsFromGeoJSON(gj: any): Building[] {
     const ring = rings?.[0] ?? [];
     if (ring.length < 4) continue;
     const pts = ring.map(([lon, lat]: number[]) => latLonToLocal(lat, lon));
-    const xs = pts.map((p: any) => p.x), zs = pts.map((p: any) => p.z);
-    const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
-    const w = maxX - minX, d = maxZ - minZ;
+    // oriented rectangle: edge0 = width along the road frontage, edge1 = depth
+    const cx = pts.reduce((s2: number, q: any) => s2 + q.x, 0) / pts.length;
+    const cz = pts.reduce((s2: number, q: any) => s2 + q.z, 0) / pts.length;
+    const e0x = pts[1].x - pts[0].x, e0z = pts[1].z - pts[0].z;
+    const e1x = pts[2].x - pts[1].x, e1z = pts[2].z - pts[1].z;
+    let w = Math.hypot(e0x, e0z), d = Math.hypot(e1x, e1z);
+    let ry = Math.atan2(-e0z, e0x);
+    if (!(w >= 4 && d >= 4)) { // fall back to axis-aligned bbox for irregular footprints
+      const xs = pts.map((q: any) => q.x), zs = pts.map((q: any) => q.z);
+      w = Math.max(...xs) - Math.min(...xs); d = Math.max(...zs) - Math.min(...zs); ry = 0;
+    }
     if (w < 4 || d < 4 || w > 160 || d > 160) continue;
     const hm = Number((f.properties ?? {}).height_m);
-    out.push({ x: (minX + maxX) / 2, z: (minZ + maxZ) / 2, w, d, h: Number.isFinite(hm) && hm > 0 ? hm : 9 + ((i * 37) % 30), color: palette[i++ % palette.length] });
+    out.push({ x: cx, z: cz, w, d, ry, h: Number.isFinite(hm) && hm > 0 ? hm : 9 + ((i * 37) % 30), color: palette[i++ % palette.length] });
   }
   return out;
 }

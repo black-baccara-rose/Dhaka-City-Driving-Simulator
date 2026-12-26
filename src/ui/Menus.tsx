@@ -23,11 +23,17 @@ function SettingsBody() {
         ))}
       </div>
       <label className="row">Traffic density <b>{s.trafficDensity} vehicles</b></label>
-      <input type="range" min={0} max={40} step={2} value={s.trafficDensity}
+      <input type="range" min={0} max={80} step={2} value={s.trafficDensity}
         onChange={(e) => set({ trafficDensity: Number(e.target.value) })} />
       <label className="row">Render distance <b>{Math.round(s.renderDistance)} m</b></label>
       <input type="range" min={600} max={2600} step={200} value={s.renderDistance}
         onChange={(e) => set({ renderDistance: Number(e.target.value) })} />
+      <label className="row">Car damage <b>{s.damageEnabled ? 'ON' : 'OFF'}</b></label>
+      <div className="seg">
+        <button className={s.damageEnabled ? 'sel' : ''} onClick={() => set({ damageEnabled: true })}>On — crashes damage the car</button>
+        <button className={!s.damageEnabled ? 'sel' : ''} onClick={() => { playerRef.damage = 0; set({ damageEnabled: false, damage: 0 }); }}>Off — no damage</button>
+      </div>
+      <p className="note" style={{ marginTop: -6 }}>When damage is on, hard crashes bend the car (smoke, power loss, steering shake). Park at a fuel pump (blue F on the minimap) to refuel <i>and</i> repair.</p>
       <label className="row">Sound volume <b>{Math.round(s.volume * 100)}%</b></label>
       <input type="range" min={0} max={1} step={0.05} value={s.volume}
         onChange={(e) => { const v = Number(e.target.value); set({ volume: v }); sound.setVolume(v); }} />

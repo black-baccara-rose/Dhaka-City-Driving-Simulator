@@ -18,6 +18,9 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
   const speed = useGameStore((s) => s.speedKmh);
   const gear = useGameStore((s) => s.gear);
   const fuel = useGameStore((s) => s.fuel);
+  const damage = useGameStore((s) => s.damage);
+  const damageEnabled = useGameStore((s) => s.damageEnabled);
+  const refuelling = useGameStore((s) => s.refuelling);
   const fps = useGameStore((s) => s.fps);
   const cam = useGameStore((s) => s.cameraMode);
   const set = useGameStore((s) => s.set);
@@ -67,7 +70,17 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
           ))}
         </div>
         <div className="fuelbar"><div style={{ width: `${fuel}%` }} /></div>
-        <div className="fuellabel">⛽ FUEL {fuel}%{fuel === 0 ? ' — EMPTY! press R' : ''}</div>
+        <div className="fuellabel">{refuelling ? '⛽ REFUELLING + REPAIRING…' : <>⛽ FUEL {fuel}%{fuel === 0 ? ' — EMPTY! fuel pump or press R' : ''}</>}</div>
+        {damageEnabled && (
+          <>
+            <div className="fuelbar" title="Car damage">
+              <div style={{ width: `${damage}%`, background: damage > 60 ? '#e53935' : damage > 30 ? '#fb8c00' : '#7dd598' }} />
+            </div>
+            <div className="fuellabel" style={{ color: damage > 60 ? '#ff8b99' : undefined }}>
+              🔧 DAMAGE {damage}%{damage > 60 ? ' — HEAVY! visit a fuel pump ⛽' : damage > 25 ? ' — smoke! repair at fuel pump' : ''}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

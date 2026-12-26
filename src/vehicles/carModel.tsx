@@ -52,9 +52,11 @@ interface SedanProps {
   /** dynamic brake-light material (player only) */
   brakeMatRef?: RefObject<THREE.MeshStandardMaterial | null>;
   detailed?: boolean;
+  /** traffic version: fewer meshes for performance */
+  simple?: boolean;
 }
 
-export function Sedan({ color, geometries, brakeMatRef, detailed }: SedanProps) {
+export function Sedan({ color, geometries, brakeMatRef, detailed, simple }: SedanProps) {
   return (
     <group>
       {/* lower body with hood / trunk / nose profile */}
@@ -70,6 +72,7 @@ export function Sedan({ color, geometries, brakeMatRef, detailed }: SedanProps) 
         <meshStandardMaterial color={color} metalness={0.55} roughness={0.3} />
       </mesh>
 
+      {!simple && (<>
       {/* bumpers / valances */}
       <mesh position={[0, 0.42, 2.24]}><boxGeometry args={[1.74, 0.24, 0.22]} /><meshStandardMaterial color="#15171a" roughness={0.65} /></mesh>
       <mesh position={[0, 0.44, -2.26]}><boxGeometry args={[1.74, 0.24, 0.2]} /><meshStandardMaterial color="#15171a" roughness={0.65} /></mesh>
@@ -80,6 +83,7 @@ export function Sedan({ color, geometries, brakeMatRef, detailed }: SedanProps) 
       {/* grille + chrome strip */}
       <mesh position={[0, 0.66, 2.34]}><boxGeometry args={[0.88, 0.17, 0.06]} /><meshStandardMaterial color="#0b0c0e" roughness={0.45} metalness={0.4} /></mesh>
       <mesh position={[0, 0.76, 2.34]}><boxGeometry args={[0.92, 0.045, 0.05]} /><meshStandardMaterial color="#cfd4da" metalness={0.9} roughness={0.25} /></mesh>
+      </>)}
 
       {/* LED headlights + indicators */}
       {[-0.62, 0.62].map((x) => (
@@ -88,10 +92,10 @@ export function Sedan({ color, geometries, brakeMatRef, detailed }: SedanProps) 
             <boxGeometry args={[0.5, 0.11, 0.08]} />
             <meshStandardMaterial color="#fff6cf" emissive="#ffe9a3" emissiveIntensity={1.7} />
           </mesh>
-          <mesh position={[x + (x > 0 ? 0.3 : -0.3), 0.7, 2.25]} rotation={[0, x > 0 ? -0.3 : 0.3, 0]}>
+          {!simple && <mesh position={[x + (x > 0 ? 0.3 : -0.3), 0.7, 2.25]} rotation={[0, x > 0 ? -0.3 : 0.3, 0]}>
             <boxGeometry args={[0.16, 0.09, 0.06]} />
             <meshStandardMaterial color="#d98a1f" emissive="#b96a00" emissiveIntensity={0.5} />
-          </mesh>
+          </mesh>}
         </group>
       ))}
       {/* full-width LED tail light bar */}
@@ -99,6 +103,7 @@ export function Sedan({ color, geometries, brakeMatRef, detailed }: SedanProps) 
         <boxGeometry args={[1.58, 0.11, 0.06]} />
         <meshStandardMaterial ref={brakeMatRef} color="#7a0d0d" emissive="#ff2222" emissiveIntensity={0.75} />
       </mesh>
+      {!simple && (<>
       {/* number plates */}
       <mesh position={[0, 0.46, 2.36]}><boxGeometry args={[0.46, 0.13, 0.02]} /><meshStandardMaterial color="#f2f2e8" roughness={0.5} /></mesh>
       <mesh position={[0, 0.56, -2.37]}><boxGeometry args={[0.46, 0.13, 0.02]} /><meshStandardMaterial color="#f2f2e8" roughness={0.5} /></mesh>
@@ -107,6 +112,7 @@ export function Sedan({ color, geometries, brakeMatRef, detailed }: SedanProps) 
         <cylinderGeometry args={[0.045, 0.05, 0.2, 10]} />
         <meshStandardMaterial color="#8f979e" metalness={0.85} roughness={0.35} />
       </mesh>
+      </>)}
 
       {detailed && (
         <group>

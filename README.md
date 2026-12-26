@@ -39,11 +39,13 @@ On-screen touch buttons are included for mobile/tablet play.
 
 - **Player vehicle** — shaped low-poly sedan (extruded hood/glasshouse/roof profile, LED light bars, alloy spoke wheels, mirrors, wipers, full cockpit interior) with animated steering wheels + steering wheel, bicycle-model dynamics (speed-sensitive steering, drag, handbrake turns), brake lights, headlights, suspension bob/pitch/roll, building & traffic collision, fuel simulation, synthesized engine sound + horn (WebAudio, no assets).
 - **Cameras** — cockpit view with dashboard + turning steering wheel; smooth chase camera with rooftop collision avoidance. Switching never resets the car.
-- **AI traffic** — route-following vehicles on the road graph that drive on the **left** (Bangladesh), slow for junctions, stop at red lights (30 s NS/EW signal cycle, also rendered as 3D signal heads), keep following distance, and yield behind you. Half the traffic spawns near the player so streets are alive immediately. Density is adjustable (0–40, default 26).
+- **AI traffic** — route-following vehicles on the road graph that drive on the **left** (Bangladesh), slow for junctions, stop at red lights (30 s NS/EW signal cycle, also rendered as 3D signal heads), keep following distance, and yield behind you. Half the traffic spawns near the player so streets are alive immediately. Density is adjustable (0–80, default 42); vehicles that wander >1 km from the player are recycled onto nearby roads so the streets around you stay busy everywhere.
 - **Sky** — clear sky-blue (`#87CEEB`) sky and matching horizon fog with drifting low-poly clouds.
-- **City** — instanced roads, footpaths, lane markings, ~340 buildings placed clear of roads with generated facades and colourful shop awnings, trees, street lights, a mosque with minaret and a water tower. Fully instanced rendering for the 45–60 FPS target on integrated graphics; Low quality mode for ~30 FPS.
+- **Fuel pumps** — 9 fuel stations beside real roads (canopy, pump islands, DHAKA FUEL signboard, shop, price totem), marked with blue **F** icons on the minimap. Park on the forecourt to refuel — and repair damage — automatically.
+- **Car damage (toggleable)** — Settings → Car damage On/Off. When on, hard crashes accumulate damage: hood smoke/steam over 25%, power and top-speed loss, steering shake, nose-dip; shown on the HUD damage bar. Refuel/repair at a pump, or press R to reset.
+- **City** — instanced roads, footpaths and lane markings that stop cleanly at junctions (no bars across crossings), 850 road-frontage buildings oriented along their street with generated facades and colourful shop awnings, trees, street lights, a mosque with minaret and a water tower. Fully instanced rendering for the 45–60 FPS target on integrated graphics; Low quality mode for ~30 FPS.
 - **HUD** — analogue-style speedometer (with digital readout), gear indicator (P/R/N/D), fuel gauge, FPS counter, camera-mode chip, pause/reset buttons, and a live **minimap** showing the real road network, buildings, traffic, your position/heading, nearby road name and zoom controls.
-- **Menus** — main menu (Start Driving, Vehicle Selection with 8 colours, Map Selection, Settings, Credits), pause menu, and settings for graphics quality/shadows, render distance (fog), traffic density, volume and camera sensitivity.
+- **Menus** — main menu (Start Driving, Vehicle Selection with 8 colours, Map Selection, Settings, Credits), pause menu, and settings for graphics quality/shadows, render distance (fog), traffic density, car damage on/off, volume and camera sensitivity.
 - **Sound** — synthesized engine (RPM/load reactive), horn and city ambience with a volume control. No audio files needed.
 
 ## 🗺️ Map data: built from the supplied `road_network.png`
@@ -57,7 +59,8 @@ Measured results:
 - 5,463 road paths → 5,894 segments, 5,113 junction nodes
 - 99.8 % of nodes reachable from the spawn point (one 8-node detached fragment)
 - Player spawns **on Jashimuddin Avenue** (0.04 m from the centreline)
-- 550 buildings generated beside roads, verified clear of every road centreline
+- 850 buildings placed on road-frontage plots, oriented along their street, verified clear of road edges (corner clearance check in the digitizer)
+- 9 fuel stations simulated beside roads, nearest 193 m from spawn
 - Traffic signals placed only at major avenue junctions (≥180 m apart, max 48)
 
 Regenerate anytime (requires `pillow` + `numpy`):
@@ -106,6 +109,8 @@ Per-frame state lives in mutable refs (`playerRef`, traffic dots) so driving nev
 - Map generation — 412 road segments, 311 building footprints, all buildings verified clear of road centrelines by the placement algorithm ✅.
 - Extractor failure mode — exits cleanly with instructions when Overpass is unreachable, leaving existing data untouched ✅.
 - PNG digitization — overlay render compared against `road_network.png`; graph validation: 5,113 nodes / 5,894 segments, 99.8 % of nodes reachable from spawn, spawn 0.04 m from Jashimuddin Avenue centreline, sampled buildings all clear of road centrelines ✅.
+- Junction fix — sidewalks and centre dashes inset by the widest road at each node, so nothing light-coloured crosses a junction ✅.
+- Fuel-station placement simulated in Python against the shipped GeoJSON: 9 stations, all clear of buildings, nearest 193 m from spawn ✅.
 - A headless browser was not available in the build sandbox, so in-browser drive testing is via the live preview; known minor items: traffic cones use Rapier dynamics but the player car's own collision is the custom AABB system (stable, no tunnelling at supported speeds).
 
 ## Known limitations / roadmap

@@ -292,87 +292,100 @@ for ax, az, bx, bz, wdt in segments:
         best = (d, px, pz, wdt)
 print(f"SPAWN target px(744,950) world({tx:.1f},{tz:.1f}) -> nearest segment point ({best[1]:.1f}, {best[2]:.1f}) width {best[3]}")
 
-# ---- buildings: sampled beside roads, cleared from every road centreline
+# ---- buildings: road-frontage plots, oriented along their road, cleared of road edges
 rng = np.random.default_rng(20240126)
 seg_arr = np.array([(a, b, c, d) for a, b, c, d, _ in segments], dtype=float)
+seg_wid = np.array([w for *_, w in segments], dtype=float)
 seg_len = np.hypot(seg_arr[:, 2] - seg_arr[:, 0], seg_arr[:, 3] - seg_arr[:, 1])
 cum = np.cumsum(seg_len)
 cell = 50.0
 seg_grid = {}
 for i, (ax, az, bx, bz) in enumerate(seg_arr):
     steps = max(1, int(seg_len[i] // 20))
-    for s in range(steps + 1):
-        t = s / steps
+    for sj in range(steps + 1):
+        t = sj / steps
         key = (int((ax + (bx - ax) * t) // cell), int((az + (bz - az) * t) // cell))
         seg_grid.setdefault(key, set()).add(i)
 
 
-def dist_to_segs_near(x, z, cand):
+def clearance_at(x, z):
+    """minimum distance from (x,z) to a road EDGE (centreline dist minus half width) nearby"""
     gx, gz = int(x // cell), int(z // cell)
-    definite = min(seg_len[cand]) if False else None
-    bestd = 1e18
     idxs = set()
     for i in range(gx - 1, gx + 2):
         for j in range(gz - 1, gz + 2):
             idxs |= seg_grid.get((i, j), set())
     if not idxs:
-        return 1e18
-    S = seg_arr[list(idxs)]
+        return 1e9
+    idx_list = list(idxs)
+    S = seg_arr[idx_list]
     vx, vz = S[:, 2] - S[:, 0], S[:, 3] - S[:, 1]
     den = vx * vx + vz * vz
     den[den == 0] = 1
     t = np.clip(((x - S[:, 0]) * vx + (z - S[:, 1]) * vz) / den, 0, 1)
     px, pz = S[:, 0] + t * vx, S[:, 1] + t * vz
-    return float(np.sqrt(((x - px) ** 2 + (z - pz) ** 2).min()))
+    dist = np.sqrt((x - px) ** 2 + (z - pz) ** 2) - seg_wid[idx_list] / 2
+    return float(dist.min())
 
 
 bld_grid = {}
-buildings = []
+buildings = []  # (x, z, w, d, h, corners)
 spawn_x, spawn_z = best[1], best[2]
 trials = 0
-while len(buildings) < 550 and trials < 60000:
+while len(buildings) < 850 and trials < 90000:
     trials += 1
     si = int(np.searchsorted(cum, rng.random() * cum[-1]))
     ax, az, bx, bz = seg_arr[si]
-    t = rng.random()
-    px, pz = ax + (bx - ax) * t, az + (bz - az) * t
     L = seg_len[si]
-    if L < 1:
+    if L < 18:
         continue
+    t = rng.uniform(0.08, 0.92)
+    px, pz = ax + (bx - ax) * t, az + (bz - az) * t
     ux, uz = (bx - ax) / L, (bz - az) / L
+    vx, vz = -uz, ux  # perpendicular
     side = 1 if rng.random() < 0.5 else -1
-    off = rng.uniform(19, 40)
-    x, z = px - uz * side * off, pz + ux * side * off
+    vsx, vsz = vx * side, vz * side
+    w = float(rng.uniform(14, 30))   # along the road (frontage)
+    d = float(rng.uniform(12, 22))   # depth away from the road
+    off = seg_wid[si] / 2 + 2.6 + d / 2 + float(rng.uniform(0.5, 5.0))
+    x, z = px + vsx * off, pz + vsz * off
     if abs(x) > 2150 or abs(z) > 2120:
         continue
-    if (x - spawn_x) ** 2 + (z - spawn_z) ** 2 < 45 ** 2:
+    if (x - spawn_x) ** 2 + (z - spawn_z) ** 2 < 42 ** 2:
         continue
-    w = float(rng.uniform(13, 26))
-    d = float(rng.uniform(13, 26))
-    if dist_to_segs_near(x, z, si) < max(w, d) / 2 + 8:
+    corners = [
+        (x - ux * w / 2 - vsx * d / 2, z - uz * w / 2 - vsz * d / 2),
+        (x + ux * w / 2 - vsx * d / 2, z + uz * w / 2 - vsz * d / 2),
+        (x + ux * w / 2 + vsx * d / 2, z + uz * w / 2 + vsz * d / 2),
+        (x - ux * w / 2 + vsx * d / 2, z - uz * w / 2 + vsz * d / 2),
+    ]
+    if any(clearance_at(cx2, cz2) < 3.0 for cx2, cz2 in corners):
+        continue
+    if clearance_at(x, z) < 3.0:
         continue
     gx, gz = int(x // 40), int(z // 40)
+    rad = 0.5 * float(np.hypot(w, d))
     clash = False
     for i in range(gx - 1, gx + 2):
         for j in range(gz - 1, gz + 2):
-            for (bx0, bz0, bw, bd) in bld_grid.get((i, j), []):
-                if abs(bx0 - x) < (bw + w) / 2 + 6 and abs(bz0 - z) < (bd + d) / 2 + 6:
+            for (bx0, bz0, brad) in bld_grid.get((i, j), []):
+                if (bx0 - x) ** 2 + (bz0 - z) ** 2 < (brad + rad + 4) ** 2:
                     clash = True
                     break
     if clash:
         continue
-    h = float(9 + rng.random() ** 2 * 26 + (16 if rng.random() < 0.12 else 0))
-    buildings.append((x, z, w, d, h))
-    bld_grid.setdefault((gx, gz), []).append((x, z, w, d))
+    h = float(8 + rng.random() ** 1.5 * 24 + (14 if seg_wid[si] >= 12 and rng.random() < 0.3 else 0) + (16 if rng.random() < 0.10 else 0))
+    h = min(h, 55.0)
+    buildings.append((x, z, w, d, h, corners))
+    bld_grid.setdefault((gx, gz), []).append((x, z, rad))
 
-print(f"buildings: {len(buildings)} after {trials} trials")
+print(f"buildings (road-frontage, oriented): {len(buildings)} after {trials} trials")
 bfeats = []
-for i, (x, z, w, d, h) in enumerate(buildings):
-    corners = [(x - w / 2, z - d / 2), (x + w / 2, z - d / 2), (x + w / 2, z + d / 2), (x - w / 2, z + d / 2), (x - w / 2, z - d / 2)]
-    ring = [to_lonlat(cx2, cz2) for cx2, cz2 in corners]
+for i, (x, z, w, d, h, corners) in enumerate(buildings):
+    ring = [to_lonlat(cx2, cz2) for cx2, cz2 in corners] + [to_lonlat(corners[0][0], corners[0][1])]
     bfeats.append({
         "type": "Feature",
-        "properties": {"osm_id": 900000 + i, "building": "yes", "height_m": round(h, 1), "source": "generated beside digitized roads, cleared of road centrelines"},
+        "properties": {"osm_id": 900000 + i, "building": "yes", "height_m": round(h, 1), "source": "road-frontage plots beside digitized roads, oriented along road, cleared of road edges"},
         "geometry": {"type": "Polygon", "coordinates": [ring]},
     })
 with open(OUT_BUILDINGS, "w") as f:

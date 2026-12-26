@@ -10,6 +10,8 @@ export const playerRef = {
   throttle: 0,
   resetRequested: false,
   fuel: 100,
+  damage: 0, // 0..100
+  refuelling: false,
   fps: 60,
   frameCount: 0,
 };

@@ -78,7 +78,7 @@ function VehicleModel({ type, color, sedanGeo }: { type: VType; color: string; s
   );
   return (
     <group>
-      <Sedan color={color} geometries={sedanGeo} />
+      <Sedan color={color} geometries={sedanGeo} simple />
       <SimpleWheel x={-0.82} z={1.35} />
       <SimpleWheel x={0.82} z={1.35} />
       <SimpleWheel x={-0.82} z={-1.35} />
@@ -136,6 +136,29 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
     const list = agents.current;
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
+      // recycle vehicles that wander too far from the player back onto nearby roads,
+      // so traffic density around the player stays high everywhere on the big map
+      const dPlayer = Math.hypot(a.pos.x - playerRef.pos.x, a.pos.z - playerRef.pos.z);
+      if (dPlayer > 1050) {
+        for (let tries = 0; tries < 24; tries++) {
+          const e = network.edges[Math.floor(Math.random() * network.edges.length)];
+          const mx = (e.ax + e.bx) / 2, mz = (e.az + e.bz) / 2;
+          const dm = Math.hypot(mx - playerRef.pos.x, mz - playerRef.pos.z);
+          if (dm < 260 || dm > 780 || Math.hypot(e.bx - e.ax, e.bz - e.az) < 28) continue;
+          const flip = Math.random() < 0.5;
+          a.cur = flip ? e.b : e.a; a.next = flip ? e.a : e.b; a.prev = flip ? e.a : e.b;
+          const cn0 = network.nodes.get(a.cur), nn0 = network.nodes.get(a.next);
+          if (!cn0 || !nn0) break;
+          a.len = Math.hypot(nn0.x - cn0.x, nn0.z - cn0.z);
+          a.dist = Math.random() * a.len * 0.7;
+          a.speed = CRUISE[a.type] * 0.6;
+          a.heading = Math.atan2(nn0.x - cn0.x, nn0.z - cn0.z);
+          const ux0 = a.len > 0 ? (nn0.x - cn0.x) / a.len : 0, uz0 = a.len > 0 ? (nn0.z - cn0.z) / a.len : 1;
+          const lane0 = a.type === 'rickshaw' || a.type === 'motorcycle' ? 1.1 : 2.1;
+          a.pos.set(cn0.x + ux0 * a.dist + uz0 * lane0, 0, cn0.z + uz0 * a.dist - ux0 * lane0);
+          break;
+        }
+      }
       const cn = network.nodes.get(a.cur), nn = network.nodes.get(a.next);
       if (!cn || !nn) continue;
       const dx = nn.x - cn.x, dz = nn.z - cn.z;

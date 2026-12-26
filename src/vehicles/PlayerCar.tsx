@@ -8,6 +8,7 @@ import { sound } from '../systems/sound';
 import { useGameStore } from '../stores/useGameStore';
 import { SPAWN as SPAWN_POS } from '../utils/geo';
 import { createSedanGeometries, Sedan, DetailedWheel } from './carModel';
+import { getFuelStations } from '../components/fuelStations';
 
 const SPAWN = new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z);
 const MAX_SPEED = 38, MAX_REVERSE = 10, WHEELBASE = 2.7;
@@ -27,16 +28,30 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
   const geometries = useMemo(() => createSedanGeometries(), []);
+  const fuelStations = useMemo(() => getFuelStations(network), [network]);
+  const smokeRefs = useRef<(THREE.Sprite | null)[]>([]);
+  const smokeState = useRef(Array.from({ length: 18 }, () => ({ age: Math.random() * 1.6, life: 1 + Math.random() * 0.9, vx: 0, vy: 0, vz: 0 })));
+  const smokeTex = useMemo(() => {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    const grad = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255,255,255,0.85)');
+    grad.addColorStop(0.55, 'rgba(255,255,255,0.38)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  }, []);
 
   useFrame((state, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
     const store = useGameStore.getState();
     const playing = store.screen === 'playing';
     const p = playerRef;
+    const dmgNorm = store.damageEnabled ? Math.min(1, p.damage / 100) : 0;
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false;
     }
 
     const accelIn = playing && input.accel();
@@ -56,12 +71,12 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     // --- longitudinal dynamics ---
     const engineOn = p.fuel > 0;
     if (accelIn && engineOn) {
-      p.speed += 12.5 * (1 - Math.max(0, p.speed) / MAX_SPEED) * dt;
+      p.speed += 12.5 * (1 - dmgNorm * 0.55) * (1 - Math.max(0, p.speed) / MAX_SPEED) * dt;
       p.fuel = Math.max(0, p.fuel - dt * 0.55);
     }
     if (brakeIn) {
       if (p.speed > 0.4) { p.speed -= 19 * dt; if (p.fuel > 0) p.fuel = Math.max(0, p.fuel - dt * 0.15); }
-      else if (engineOn) { p.speed -= 6.5 * (1 - Math.abs(p.speed) / MAX_REVERSE) * dt; }
+      else if (engineOn) { p.speed -= 6.5 * (1 - dmgNorm * 0.4) * (1 - Math.abs(p.speed) / MAX_REVERSE) * dt; }
     }
     if (hand) {
       const dec = 13 * dt;
@@ -70,7 +85,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     // drag + rolling resistance
     p.speed -= p.speed * 0.32 * dt;
     if (!accelIn && !brakeIn && Math.abs(p.speed) < 0.6) p.speed *= Math.pow(0.02, dt);
-    p.speed = THREE.MathUtils.clamp(p.speed, -MAX_REVERSE, MAX_SPEED);
+    p.speed = THREE.MathUtils.clamp(p.speed, -MAX_REVERSE, MAX_SPEED * (1 - dmgNorm * 0.3));
 
     // --- bicycle-model yaw ---
     const grip = hand ? 1.45 : 1;
@@ -80,19 +95,29 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     const fwd = new THREE.Vector3(Math.sin(p.heading), 0, Math.cos(p.heading));
     p.pos.addScaledVector(fwd, p.speed * dt);
 
-    // --- collisions: buildings as AABBs (circle vs box push-out) + world bounds ---
+    // --- collisions: buildings as oriented boxes (OBB push-out) + world bounds ---
     const b = network.bounds, m = 14;
     p.pos.x = THREE.MathUtils.clamp(p.pos.x, b.minX + m, b.maxX - m);
     p.pos.z = THREE.MathUtils.clamp(p.pos.z, b.minZ + m, b.maxZ - m);
     crashCooldown.current -= dt;
     for (const bd of network.buildings) {
       const dx = p.pos.x - bd.x, dz = p.pos.z - bd.z;
-      if (Math.abs(dx) > bd.w / 2 + 2.4 || Math.abs(dz) > bd.d / 2 + 2.4) continue;
-      const px = bd.w / 2 + 2.2 - Math.abs(dx), pz = bd.d / 2 + 2.2 - Math.abs(dz);
-      if (px < pz) p.pos.x = bd.x + Math.sign(dx || 1) * (bd.w / 2 + 2.2);
-      else p.pos.z = bd.z + Math.sign(dz || 1) * (bd.d / 2 + 2.2);
-      if (Math.abs(p.speed) > 3 && crashCooldown.current <= 0) { p.speed *= 0.35; crashCooldown.current = 0.4; }
-      else p.speed *= 0.82;
+      const ry = bd.ry ?? 0;
+      const boundR = Math.hypot(bd.w, bd.d) / 2 + 2.4;
+      if (dx * dx + dz * dz > boundR * boundR) continue;
+      const cos = Math.cos(ry), sin = Math.sin(ry);
+      const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
+      const hw = bd.w / 2 + 2.2, hd = bd.d / 2 + 2.2;
+      if (Math.abs(lx) > hw || Math.abs(lz) > hd) continue;
+      let clx = lx, clz = lz;
+      if (hw - Math.abs(lx) < hd - Math.abs(lz)) clx = Math.sign(lx || 1) * hw;
+      else clz = Math.sign(lz || 1) * hd;
+      p.pos.x = bd.x + clx * cos + clz * sin;
+      p.pos.z = bd.z - clx * sin + clz * cos;
+      if (Math.abs(p.speed) > 3 && crashCooldown.current <= 0) {
+        if (store.damageEnabled) p.damage = Math.min(100, p.damage + (Math.abs(p.speed) - 2.5) * 2.4);
+        p.speed *= 0.35; crashCooldown.current = 0.4;
+      } else p.speed *= 0.82;
     }
     // soft traffic collision
     for (const t of trafficDots) {
@@ -101,7 +126,25 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       if (d2 < 12 && d2 > 0.0001) {
         const d = Math.sqrt(d2);
         p.pos.x += (dx / d) * (3.6 - d) * 0.5; p.pos.z += (dz / d) * (3.6 - d) * 0.5;
-        if (crashCooldown.current <= 0) { p.speed *= 0.45; crashCooldown.current = 0.5; }
+        if (crashCooldown.current <= 0) {
+          if (store.damageEnabled && Math.abs(p.speed) > 4) p.damage = Math.min(100, p.damage + (Math.abs(p.speed) - 3) * 1.8);
+          p.speed *= 0.45; crashCooldown.current = 0.5;
+        }
+      }
+    }
+
+    // --- fuel pump: refuel + repair while parked at a station ---
+    p.refuelling = false;
+    if (playing) {
+      for (const fs of fuelStations) {
+        if (Math.hypot(p.pos.x - fs.x, p.pos.z - fs.z) < 13 && Math.abs(p.speed) < 0.6) {
+          if (p.fuel < 100 || (store.damageEnabled && p.damage > 0)) {
+            p.refuelling = true;
+            p.fuel = Math.min(100, p.fuel + dt * 26);
+            if (store.damageEnabled) p.damage = Math.max(0, p.damage - dt * 16);
+          }
+          break;
+        }
       }
     }
 
@@ -110,14 +153,46 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     group.current.rotation.y = p.heading;
     const speedNorm = Math.min(1, Math.abs(p.speed) / MAX_SPEED);
     body.current.position.y = Math.sin(state.clock.elapsedTime * 26) * 0.008 * speedNorm + (accelIn ? -0.015 : 0);
-    body.current.rotation.x = THREE.MathUtils.lerp(body.current.rotation.x, (accelIn ? 0.02 : brakeIn ? -0.025 : 0), dt * 6);
-    body.current.rotation.z = THREE.MathUtils.lerp(body.current.rotation.z, -p.steer * Math.min(1, Math.abs(p.speed) / 14) * 0.05, dt * 5);
+    const shake = dmgNorm > 0.15 ? Math.sin(state.clock.elapsedTime * 29) * 0.06 * dmgNorm * (Math.abs(p.speed) > 1 ? 1 : 0.4) : 0;
+    body.current.rotation.x = THREE.MathUtils.lerp(body.current.rotation.x, (accelIn ? 0.02 : brakeIn ? -0.025 : 0) + dmgNorm * 0.035, dt * 6);
+    body.current.rotation.z = THREE.MathUtils.lerp(body.current.rotation.z, -p.steer * Math.min(1, Math.abs(p.speed) / 14) * 0.05 + shake * 0.18, dt * 5);
     wheelSpin.current += (p.speed * dt) / 0.34;
     spinRefs.current.forEach((g) => { if (g) g.rotation.x = wheelSpin.current; });
-    if (steerRefs.current[0]) steerRefs.current[0].rotation.y = -p.steer;
-    if (steerRefs.current[1]) steerRefs.current[1].rotation.y = -p.steer;
+    if (steerRefs.current[0]) steerRefs.current[0].rotation.y = -(p.steer + shake);
+    if (steerRefs.current[1]) steerRefs.current[1].rotation.y = -(p.steer + shake);
     if (brakeMat.current) brakeMat.current.emissiveIntensity = p.braking ? 3.2 : 0.7;
-    if (steeringWheelRef.current) steeringWheelRef.current.rotation.z = -p.steer * 2.2;
+    if (steeringWheelRef.current) steeringWheelRef.current.rotation.z = -(p.steer + shake) * 2.2;
+
+    // --- damage smoke from the hood ---
+    {
+      const smoking = playing && store.damageEnabled && p.damage > 25;
+      const cosH = Math.cos(p.heading), sinH = Math.sin(p.heading);
+      for (let i = 0; i < smokeState.current.length; i++) {
+        const sp = smokeRefs.current[i];
+        if (!sp) continue;
+        const st = smokeState.current[i];
+        const mat = sp.material as THREE.SpriteMaterial;
+        st.age += dt;
+        if (st.age >= st.life) {
+          st.age = 0; st.life = 0.9 + Math.random() * 0.8;
+          st.vx = (Math.random() - 0.5) * 0.5 - fwd.x * (0.4 + Math.random() * 0.5);
+          st.vz = (Math.random() - 0.5) * 0.5 - fwd.z * (0.4 + Math.random() * 0.5);
+          st.vy = 1.1 + Math.random() * 0.9;
+          if (smoking) {
+            const lx = 0.45, lz = 1.55;
+            sp.position.set(p.pos.x + lx * cosH + lz * sinH, 1.0, p.pos.z - lx * sinH + lz * cosH);
+            mat.color.set(p.damage > 65 ? '#66665f' : '#9a9da0');
+            sp.scale.set(0.55, 0.55, 1);
+          }
+        }
+        if (!smoking) { mat.opacity = 0; continue; }
+        const prog = Math.min(1, st.age / st.life);
+        sp.position.x += st.vx * dt; sp.position.y += st.vy * dt; sp.position.z += st.vz * dt;
+        const sc = 0.55 + prog * 2.4;
+        sp.scale.set(sc, sc, 1);
+        mat.opacity = (1 - prog) * (p.damage > 65 ? 0.8 : 0.55);
+      }
+    }
 
     // --- cameras ---
     if (playing) {
@@ -135,7 +210,9 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
         camTarget.current.copy(p.pos).addScaledVector(fwd, -back); camTarget.current.y = up;
         // simple camera collision: lift above rooftops if inside a footprint
         for (const bd of network.buildings) {
-          if (Math.abs(camTarget.current.x - bd.x) < bd.w / 2 + 1 && Math.abs(camTarget.current.z - bd.z) < bd.d / 2 + 1) {
+          const cdx = camTarget.current.x - bd.x, cdz = camTarget.current.z - bd.z;
+          const brad = Math.hypot(bd.w, bd.d) / 2 + 1;
+          if (cdx * cdx + cdz * cdz < brad * brad) {
             camTarget.current.y = Math.max(camTarget.current.y, bd.h + 2.5);
           }
         }
@@ -160,13 +237,15 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     }
     if (p.frameCount % 5 === 0) {
       const gear = p.speed < -0.35 ? 'R' : p.speed > 0.35 ? 'D' : playing ? 'N' : 'P';
-      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps) {
-        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear: gear as any, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps });
+      const dmgRounded = store.damageEnabled ? Math.round(p.damage) : 0;
+      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling) {
+        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear: gear as any, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling });
       }
     }
   });
 
   return (
+    <>
     <group ref={group} position={[SPAWN.x, 0, SPAWN.z]} rotation={[0, Math.PI, 0]}>
       <group ref={body}>
         <Sedan color={color} geometries={geometries} brakeMatRef={brakeMat} detailed />
@@ -225,5 +304,11 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       <DetailedWheel x={-0.84} z={-1.45} front={false} idx={2} spinRefs={spinRefs} steerRefs={steerRefs} />
       <DetailedWheel x={0.84} z={-1.45} front={false} idx={3} spinRefs={spinRefs} steerRefs={steerRefs} />
     </group>
+    {Array.from({ length: 18 }).map((_, i) => (
+      <sprite key={i} ref={(el: any) => { smokeRefs.current[i] = el; }} position={[SPAWN.x, -5, SPAWN.z]} scale={[0.6, 0.6, 1]}>
+        <spriteMaterial map={smokeTex} transparent opacity={0} depthWrite={false} color="#9a9da0" />
+      </sprite>
+    ))}
+    </>
   );
 }

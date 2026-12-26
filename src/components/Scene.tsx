@@ -4,6 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import { Physics, RigidBody } from '@react-three/rapier';
 import type { UttaraNetwork } from '../maps/types';
 import City from './City';
+import FuelStations from './FuelStations';
 import PlayerCar from '../vehicles/PlayerCar';
 import Traffic from '../traffic/Traffic';
 import { useGameStore } from '../stores/useGameStore';
@@ -97,6 +98,7 @@ export default function Scene({ network }: { network: UttaraNetwork }) {
           <Traffic key={trafficCount} network={network} count={trafficCount} />
           <PlayerCar network={network} />
           <Cones />
+          <FuelStations network={network} />
           <MenuCamera />
         </Physics>
       </Suspense>
