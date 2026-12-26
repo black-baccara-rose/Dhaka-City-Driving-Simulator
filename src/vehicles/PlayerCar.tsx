@@ -7,7 +7,7 @@ import { input } from '../systems/input';
 import { sound } from '../systems/sound';
 import { useGameStore } from '../stores/useGameStore';
 import { SPAWN as SPAWN_POS } from '../utils/geo';
-import { createSedanGeometries, Sedan, DetailedWheel } from './carModel';
+import { createSedanGeometries, Sedan, DetailedWheel, makeClusterTexture, makeTouchscreenTexture, makeLogoTexture } from './carModel';
 import { getFuelStations } from '../components/fuelStations';
 
 const SPAWN = new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z);
@@ -28,6 +28,9 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
   const geometries = useMemo(() => createSedanGeometries(), []);
+  const clusterTex = useMemo(() => makeClusterTexture(), []);
+  const screenTex = useMemo(() => makeTouchscreenTexture(), []);
+  const logoTex = useMemo(() => makeLogoTexture(), []);
   const fuelStations = useMemo(() => getFuelStations(network), [network]);
   const smokeRefs = useRef<(THREE.Sprite | null)[]>([]);
   const smokeState = useRef(Array.from({ length: 18 }, () => ({ age: Math.random() * 1.6, life: 1 + Math.random() * 0.9, vx: 0, vy: 0, vz: 0 })));
@@ -254,15 +257,45 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
           <boxGeometry args={[1.55, 0.22, 0.42]} />
           <meshStandardMaterial color="#23262b" roughness={0.85} />
         </mesh>
+        {/* cream upper dashboard (two-tone, like the reference interior) */}
+        <mesh position={[0, 1.1, 0.84]}>
+          <boxGeometry args={[1.52, 0.055, 0.4]} />
+          <meshStandardMaterial color="#d9d2bf" roughness={0.55} />
+        </mesh>
+        {/* instrument cluster housing + glowing dial face */}
         <mesh position={[-0.38, 1.05, 0.79]}>
-          <boxGeometry args={[0.44, 0.11, 0.2]} />
+          <boxGeometry args={[0.46, 0.13, 0.2]} />
           <meshStandardMaterial color="#15171b" roughness={0.6} />
         </mesh>
-        {[-0.5, -0.38, -0.26].map((x, i) => (
-          <mesh key={x} position={[x, 1.05, 0.685]}>
-            <boxGeometry args={[0.07, 0.055, 0.012]} />
-            <meshStandardMaterial color={['#35d0ff', '#ffb400', '#ff4040'][i]} emissive={['#35d0ff', '#ffb400', '#ff4040'][i]} emissiveIntensity={1.6} />
+        <mesh position={[-0.38, 1.05, 0.688]} rotation={[0, Math.PI, 0]}>
+          <planeGeometry args={[0.43, 0.115]} />
+          <meshBasicMaterial map={clusterTex} />
+        </mesh>
+        {/* centre touchscreen infotainment */}
+        <group position={[0.14, 1.04, 0.82]} rotation={[-0.18, 0, 0]}>
+          <mesh>
+            <boxGeometry args={[0.47, 0.29, 0.035]} />
+            <meshStandardMaterial color="#0c0e11" roughness={0.35} />
           </mesh>
+          <mesh position={[0, 0, -0.02]} rotation={[0, Math.PI, 0]}>
+            <planeGeometry args={[0.44, 0.26]} />
+            <meshBasicMaterial map={screenTex} />
+          </mesh>
+        </group>
+        {/* air vents */}
+        {[-0.66, 0.66].map((x) => (
+          <group key={x} position={[x, 1.0, 0.645]}>
+            <mesh>
+              <boxGeometry args={[0.27, 0.1, 0.03]} />
+              <meshStandardMaterial color="#101216" roughness={0.6} />
+            </mesh>
+            {[0.028, 0, -0.028].map((dy) => (
+              <mesh key={dy} position={[0, dy, -0.017]} rotation={[0, Math.PI, 0]}>
+                <planeGeometry args={[0.23, 0.014]} />
+                <meshStandardMaterial color="#5a6068" roughness={0.5} />
+              </mesh>
+            ))}
+          </group>
         ))}
         <mesh position={[0, 0.8, 0.42]}>
           <boxGeometry args={[0.27, 0.24, 0.8]} />
@@ -294,9 +327,20 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
             <meshStandardMaterial color="#1d2025" roughness={0.6} />
           </mesh>
           <mesh rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[0.05, 0.05, 0.06, 12]} />
+            <cylinderGeometry args={[0.055, 0.055, 0.065, 12]} />
             <meshStandardMaterial color="#33373e" metalness={0.5} roughness={0.4} />
           </mesh>
+          <mesh position={[0, 0, -0.035]} rotation={[0, Math.PI, 0]}>
+            <planeGeometry args={[0.1, 0.1]} />
+            <meshBasicMaterial map={logoTex} transparent />
+          </mesh>
+          {/* wheel control buttons on the spokes */}
+          {[-0.11, 0.11].map((x) => (
+            <mesh key={x} position={[x, 0.05, -0.02]} rotation={[0, Math.PI, 0]}>
+              <planeGeometry args={[0.055, 0.035]} />
+              <meshStandardMaterial color="#22252a" roughness={0.5} />
+            </mesh>
+          ))}
         </group>
       </group>
       <DetailedWheel x={-0.84} z={1.45} front idx={0} spinRefs={spinRefs} steerRefs={steerRefs} />

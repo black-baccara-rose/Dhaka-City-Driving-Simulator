@@ -37,8 +37,9 @@ On-screen touch buttons are included for mobile/tablet play.
 
 ## Features
 
-- **Player vehicle** — shaped low-poly sedan (extruded hood/glasshouse/roof profile, LED light bars, alloy spoke wheels, mirrors, wipers, full cockpit interior) with animated steering wheels + steering wheel, bicycle-model dynamics (speed-sensitive steering, drag, handbrake turns), brake lights, headlights, suspension bob/pitch/roll, building & traffic collision, fuel simulation, synthesized engine sound + horn (WebAudio, no assets).
+- **Player vehicle** — shaped low-poly sedan in the style of the reference white Toyota (extruded hood/glasshouse/roof profile with a low sloped nose, sharp wraparound LED headlights, chrome grille wing, black lower intake with fog lamps, 10-spoke alloy wheels, mirrors, wipers) plus a detailed cockpit: two-tone dashboard, glowing twin-dial instrument cluster, centre touchscreen infotainment, air vents, emblem steering wheel. Animated steering wheels + steering wheel, bicycle-model dynamics (speed-sensitive steering, drag, handbrake turns), brake lights, headlights, suspension bob/pitch/roll, building & traffic collision, fuel simulation, synthesized engine sound + horn (WebAudio, no assets).
 - **Cameras** — cockpit view with dashboard + turning steering wheel; smooth chase camera with rooftop collision avoidance. Switching never resets the car.
+- **Redesigned traffic vehicles** — BRTC-style red city buses (sloped windshield, LED destination board reading “UTTARA - AIRPORT”, black window band, white stripe, yellow-trimmed doors, mirrors) and Honda-style motorcycles (sculpted tank, raked chrome fork, segmented front mudguard, engine + chrome exhaust, red rear shocks, spoked wheels, rider with helmet).
 - **AI traffic** — route-following vehicles on the road graph that drive on the **left** (Bangladesh), slow for junctions, stop at red lights (30 s NS/EW signal cycle, also rendered as 3D signal heads), keep following distance, and yield behind you. Half the traffic spawns near the player so streets are alive immediately. Density is adjustable (0–80, default 42); vehicles that wander >1 km from the player are recycled onto nearby roads so the streets around you stay busy everywhere.
 - **Sky** — clear sky-blue (`#87CEEB`) sky and matching horizon fog with drifting low-poly clouds.
 - **Fuel pumps** — 9 fuel stations beside real roads (canopy, pump islands, DHAKA FUEL signboard, shop, price totem), marked with blue **F** icons on the minimap. Park on the forecourt to refuel — and repair damage — automatically.
@@ -111,6 +112,7 @@ Per-frame state lives in mutable refs (`playerRef`, traffic dots) so driving nev
 - PNG digitization — overlay render compared against `road_network.png`; graph validation: 5,113 nodes / 5,894 segments, 99.8 % of nodes reachable from spawn, spawn 0.04 m from Jashimuddin Avenue centreline, sampled buildings all clear of road centrelines ✅.
 - Junction fix — sidewalks and centre dashes inset by the widest road at each node, so nothing light-coloured crosses a junction ✅.
 - Fuel-station placement simulated in Python against the shipped GeoJSON: 9 stations, all clear of buildings, nearest 193 m from spawn ✅.
+- Vehicle redesigns (sedan front/interior textures, bus, motorcycle) compile and serve in the production build ✅.
 - A headless browser was not available in the build sandbox, so in-browser drive testing is via the live preview; known minor items: traffic cones use Rapier dynamics but the player car's own collision is the custom AABB system (stable, no tunnelling at supported speeds).
 
 ## Known limitations / roadmap
