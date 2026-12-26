@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { UttaraNetwork } from '../maps/types';
@@ -6,26 +6,11 @@ import { playerRef, trafficDots } from '../systems/playerRef';
 import { input } from '../systems/input';
 import { sound } from '../systems/sound';
 import { useGameStore } from '../stores/useGameStore';
+import { SPAWN as SPAWN_POS } from '../utils/geo';
+import { createSedanGeometries, Sedan, DetailedWheel } from './carModel';
 
-const SPAWN = new THREE.Vector3(0, 0, 46);
+const SPAWN = new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z);
 const MAX_SPEED = 38, MAX_REVERSE = 10, WHEELBASE = 2.7;
-
-function Wheel({ x, z, front, idx, spinRefs, steerRefs }: any) {
-  return (
-    <group position={[x, 0.34, z]} ref={front ? (el: any) => { steerRefs.current[idx] = el; } : undefined}>
-      <group ref={(el: any) => { spinRefs.current[idx] = el; }}>
-        <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
-          <cylinderGeometry args={[0.34, 0.34, 0.24, 18]} />
-          <meshStandardMaterial color="#151515" roughness={0.9} />
-        </mesh>
-        <mesh rotation={[0, 0, Math.PI / 2]}>
-          <cylinderGeometry args={[0.17, 0.17, 0.26, 12]} />
-          <meshStandardMaterial color="#b9bec4" metalness={0.7} roughness={0.35} />
-        </mesh>
-      </group>
-    </group>
-  );
-}
 
 export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const group = useRef<THREE.Group>(null!);
@@ -41,6 +26,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const crashCooldown = useRef(0);
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
+  const geometries = useMemo(() => createSedanGeometries(), []);
 
   useFrame((state, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
@@ -50,7 +36,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = Math.PI; p.speed = 0; p.steer = 0; p.fuel = 100;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100;
     }
 
     const accelIn = playing && input.accel();
@@ -183,67 +169,61 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   return (
     <group ref={group} position={[SPAWN.x, 0, SPAWN.z]} rotation={[0, Math.PI, 0]}>
       <group ref={body}>
-        {/* chassis */}
-        <mesh position={[0, 0.52, 0]} castShadow>
-          <boxGeometry args={[1.82, 0.52, 4.5]} />
-          <meshStandardMaterial color={color} metalness={0.55} roughness={0.32} />
-        </mesh>
-        <mesh position={[0, 0.34, 0]}>
-          <boxGeometry args={[1.86, 0.22, 4.54]} />
-          <meshStandardMaterial color="#1c1e22" roughness={0.7} />
-        </mesh>
-        {/* cabin / glass */}
-        <mesh position={[0, 1.02, -0.18]} castShadow>
-          <boxGeometry args={[1.62, 0.55, 2.25]} />
-          <meshStandardMaterial color="#10151c" metalness={0.4} roughness={0.12} />
-        </mesh>
-        <mesh position={[0, 1.34, -0.18]}>
-          <boxGeometry args={[1.66, 0.07, 2.29]} />
-          <meshStandardMaterial color={color} metalness={0.55} roughness={0.32} />
-        </mesh>
-        {/* dashboard + steering wheel (first-person view) */}
+        <Sedan color={color} geometries={geometries} brakeMatRef={brakeMat} detailed />
+        {/* ---- interior: dashboard, cluster, console, steering (cockpit view) ---- */}
         <mesh position={[0, 0.98, 0.86]}>
           <boxGeometry args={[1.55, 0.22, 0.42]} />
           <meshStandardMaterial color="#23262b" roughness={0.85} />
         </mesh>
-        <group position={[-0.38, 1.02, 0.62]} ref={steeringWheelRef} rotation={[1.05, 0, 0]}>
+        <mesh position={[-0.38, 1.05, 0.79]}>
+          <boxGeometry args={[0.44, 0.11, 0.2]} />
+          <meshStandardMaterial color="#15171b" roughness={0.6} />
+        </mesh>
+        {[-0.5, -0.38, -0.26].map((x, i) => (
+          <mesh key={x} position={[x, 1.05, 0.685]}>
+            <boxGeometry args={[0.07, 0.055, 0.012]} />
+            <meshStandardMaterial color={['#35d0ff', '#ffb400', '#ff4040'][i]} emissive={['#35d0ff', '#ffb400', '#ff4040'][i]} emissiveIntensity={1.6} />
+          </mesh>
+        ))}
+        <mesh position={[0, 0.8, 0.42]}>
+          <boxGeometry args={[0.27, 0.24, 0.8]} />
+          <meshStandardMaterial color="#1b1e23" roughness={0.8} />
+        </mesh>
+        <mesh position={[0, 0.98, 0.34]} rotation={[0.3, 0, 0]}>
+          <cylinderGeometry args={[0.018, 0.024, 0.18, 8]} />
+          <meshStandardMaterial color="#2c2f34" metalness={0.6} roughness={0.4} />
+        </mesh>
+        <mesh position={[0, 1.07, 0.31]}>
+          <sphereGeometry args={[0.035, 10, 8]} />
+          <meshStandardMaterial color="#101215" roughness={0.45} />
+        </mesh>
+        <mesh position={[-0.38, 0.97, 0.72]} rotation={[1.15, 0, 0]}>
+          <cylinderGeometry args={[0.024, 0.028, 0.36, 8]} />
+          <meshStandardMaterial color="#17191d" roughness={0.55} />
+        </mesh>
+        <group position={[-0.38, 1.03, 0.6]} ref={steeringWheelRef} rotation={[1.05, 0, 0]}>
           <mesh>
-            <torusGeometry args={[0.19, 0.028, 8, 24]} />
-            <meshStandardMaterial color="#14161a" roughness={0.6} />
+            <torusGeometry args={[0.19, 0.028, 8, 28]} />
+            <meshStandardMaterial color="#14161a" roughness={0.55} />
           </mesh>
           <mesh>
-            <cylinderGeometry args={[0.045, 0.045, 0.05, 10]} />
-            <meshStandardMaterial color="#33373e" />
+            <boxGeometry args={[0.35, 0.04, 0.03]} />
+            <meshStandardMaterial color="#1d2025" roughness={0.6} />
+          </mesh>
+          <mesh position={[0, -0.08, 0]}>
+            <boxGeometry args={[0.04, 0.2, 0.03]} />
+            <meshStandardMaterial color="#1d2025" roughness={0.6} />
+          </mesh>
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.05, 0.05, 0.06, 12]} />
+            <meshStandardMaterial color="#33373e" metalness={0.5} roughness={0.4} />
           </mesh>
         </group>
-        {/* lights */}
-        <mesh position={[-0.58, 0.62, 2.26]}>
-          <boxGeometry args={[0.42, 0.14, 0.05]} />
-          <meshStandardMaterial color="#fff6cf" emissive="#ffe9a3" emissiveIntensity={1.6} />
-        </mesh>
-        <mesh position={[0.58, 0.62, 2.26]}>
-          <boxGeometry args={[0.42, 0.14, 0.05]} />
-          <meshStandardMaterial color="#fff6cf" emissive="#ffe9a3" emissiveIntensity={1.6} />
-        </mesh>
-        <mesh position={[-0.62, 0.66, -2.26]}>
-          <boxGeometry args={[0.46, 0.14, 0.05]} />
-          <meshStandardMaterial ref={brakeMat} color="#7a0d0d" emissive="#ff2222" emissiveIntensity={0.7} />
-        </mesh>
-        <mesh position={[0.62, 0.66, -2.26]}>
-          <boxGeometry args={[0.46, 0.14, 0.05]} />
-          <meshStandardMaterial color="#7a0d0d" emissive="#ff2222" emissiveIntensity={0.7} />
-        </mesh>
-        {/* grille + plates + mirrors */}
-        <mesh position={[0, 0.5, 2.27]}><boxGeometry args={[0.9, 0.16, 0.04]} /><meshStandardMaterial color="#0d0d0f" roughness={0.5} /></mesh>
-        <mesh position={[0, 0.48, 2.3]}><boxGeometry args={[0.44, 0.13, 0.02]} /><meshStandardMaterial color="#f2f2e8" /></mesh>
-        <mesh position={[0, 0.48, -2.3]}><boxGeometry args={[0.44, 0.13, 0.02]} /><meshStandardMaterial color="#f2f2e8" /></mesh>
-        <mesh position={[-0.98, 1.02, 0.55]}><boxGeometry args={[0.08, 0.12, 0.2]} /><meshStandardMaterial color={color} /></mesh>
-        <mesh position={[0.98, 1.02, 0.55]}><boxGeometry args={[0.08, 0.12, 0.2]} /><meshStandardMaterial color={color} /></mesh>
       </group>
-      <Wheel x={-0.85} z={1.45} front idx={0} spinRefs={spinRefs} steerRefs={steerRefs} />
-      <Wheel x={0.85} z={1.45} front idx={1} spinRefs={spinRefs} steerRefs={steerRefs} />
-      <Wheel x={-0.85} z={-1.45} front={false} idx={2} spinRefs={spinRefs} steerRefs={steerRefs} />
-      <Wheel x={0.85} z={-1.45} front={false} idx={3} spinRefs={spinRefs} steerRefs={steerRefs} />
+      <DetailedWheel x={-0.84} z={1.45} front idx={0} spinRefs={spinRefs} steerRefs={steerRefs} />
+      <DetailedWheel x={0.84} z={1.45} front idx={1} spinRefs={spinRefs} steerRefs={steerRefs} />
+      <DetailedWheel x={-0.84} z={-1.45} front={false} idx={2} spinRefs={spinRefs} steerRefs={steerRefs} />
+      <DetailedWheel x={0.84} z={-1.45} front={false} idx={3} spinRefs={spinRefs} steerRefs={steerRefs} />
     </group>
   );
 }

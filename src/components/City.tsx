@@ -92,8 +92,8 @@ export default function City({ network }: { network: UttaraNetwork }) {
       setInst(roadRef.current, i, mx, 0.04, mz, ry, e.width, 1, len + e.width * 0.7);
       const ux = dx / (len || 1), uz = dz / (len || 1), rx = -uz, rz = ux;
       const wo = e.width / 2 + 1.15;
-      setInst(walkRef.current, i * 2, mx + rx * wo, 0.09, mz + rz * wo, ry, 2.3, 0.14, len);
-      setInst(walkRef.current, i * 2 + 1, mx - rx * wo, 0.09, mz - rz * wo, ry, 2.3, 0.14, len);
+      setInst(walkRef.current, i * 2, mx + rx * wo, 0.085 + (i % 3) * 0.008, mz + rz * wo, ry, 2.3, 0.14, len);
+      setInst(walkRef.current, i * 2 + 1, mx - rx * wo, 0.089 + (i % 2) * 0.008, mz - rz * wo, ry, 2.3, 0.14, len);
     });
     if (roadRef.current) roadRef.current.instanceMatrix.needsUpdate = true;
     if (walkRef.current) walkRef.current.instanceMatrix.needsUpdate = true;
@@ -237,13 +237,13 @@ export default function City({ network }: { network: UttaraNetwork }) {
       ))}
 
       {/* landmarks: small mosque with minaret near Sector 13 + water tower */}
-      <group position={[520, 0, -330]}>
+      <group position={[260, 0, 300]}>
         <mesh position={[0, 5, 0]} castShadow><boxGeometry args={[22, 10, 16]} /><meshStandardMaterial color="#dfe6da" roughness={0.8} /></mesh>
         <mesh position={[0, 11.5, 0]}><sphereGeometry args={[7, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2]} /><meshStandardMaterial color="#1e7a34" roughness={0.5} /></mesh>
         <mesh position={[14, 11, 0]} castShadow><cylinderGeometry args={[1.1, 1.5, 22, 10]} /><meshStandardMaterial color="#dfe6da" /></mesh>
         <mesh position={[14, 23, 0]}><coneGeometry args={[2, 4, 10]} /><meshStandardMaterial color="#1e7a34" /></mesh>
       </group>
-      <group position={[-560, 0, 330]}>
+      <group position={[-1600, 0, -1200]}>
         <mesh position={[0, 12, 0]} castShadow><cylinderGeometry args={[0.9, 1.2, 24, 8]} /><meshStandardMaterial color="#8b9299" metalness={0.5} /></mesh>
         <mesh position={[0, 27, 0]} castShadow><cylinderGeometry args={[6, 6, 6, 14]} /><meshStandardMaterial color="#a7b0b4" metalness={0.4} roughness={0.6} /></mesh>
       </group>

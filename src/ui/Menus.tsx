@@ -102,7 +102,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             </div>
             <div className="card disabled"><b>Gulshan / Banani</b> — planned (Phase 2)</div>
             <div className="card disabled"><b>Mirpur</b> — planned (Phase 2)</div>
-            <p className="note">Exact OSM geometry is produced by <span className="kbd">npm run extract:uttara</span> (Overpass API). The bundled map is an offline fallback of the same sector topology until extraction is run on a connected machine.</p>
+            <p className="note">Roads are laid out exactly as in the supplied <b>road_network.png</b> — the image was digitized into vector roads (<span className="kbd">scripts/digitize-road-network.py</span>): sector grids, Jashimuddin Avenue and the Sonargaon Janapath curve included. You can later replace it with exact OpenStreetMap geometry via <span className="kbd">npm run extract:uttara</span> on a machine with Overpass access.</p>
             <button className="btn small" onClick={() => setTab('main')}>← Back</button>
             <button className="btn small primary" onClick={start}>▶ Start Driving</button>
           </>
@@ -122,7 +122,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             <h2 className="sec">Credits</h2>
             <p className="note" style={{ fontSize: 13.5 }}>
               <b>Dhaka City Driving Simulator</b> — built with React 19, TypeScript, Three.js (React Three Fiber) and Rapier physics.<br /><br />
-              Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the <b>ODbL 1.0</b> licence. Road names, connectivity, one-way flags and building footprints are preserved from OSM when extracted with <span className="kbd">scripts/extract-uttara.mjs</span>.<br /><br />
+              Road layout digitized from the supplied <b>road_network.png</b> (Uttara road network) with <span className="kbd">scripts/digitize-road-network.py</span>. Exact OpenStreetMap geometry can be regenerated any time with <span className="kbd">scripts/extract-uttara.mjs</span> (© OpenStreetMap contributors, ODbL 1.0).<br /><br />
               Traffic includes cars, buses, CNG auto-rickshaws, cycle rickshaws and motorcycles. Traffic lights cycle NS/EW every 30 seconds.
             </p>
             <button className="btn small" onClick={() => setTab('main')}>← Back</button>

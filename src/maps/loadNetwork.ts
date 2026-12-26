@@ -52,18 +52,36 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
     }
   }
   if (edges.length < 10) return null;
-  // Signalize well-connected interior junctions (degree >= 3).
+  // Signalize only major junctions: degree >= 3 with at least two avenue-class
+  // roads meeting, spaced at least 180 m apart (the digitized PNG network has a
+  // junction every ~45 m in the sectors, so signalling all of them would jam traffic).
+  const avenueCount = new Map<string, number>();
+  for (const e of edges) {
+    if (!e.avenue) continue;
+    avenueCount.set(e.a, (avenueCount.get(e.a) ?? 0) + 1);
+    avenueCount.set(e.b, (avenueCount.get(e.b) ?? 0) + 1);
+  }
+  const candidates: { id: string; x: number; z: number; score: number }[] = [];
   adjacency.forEach((ns, nodeId) => {
-    if (ns.length >= 3) {
+    const av = avenueCount.get(nodeId) ?? 0;
+    if (ns.length >= 3 && av >= 2) {
       const n = (nodes as Map<string, any>).get(nodeId);
-      const interior = n.x > bounds.minX + 60 && n.x < bounds.maxX - 60 && n.z > bounds.minZ + 60 && n.z < bounds.maxZ - 60;
-      n.signal = interior;
+      const interior = n.x > bounds.minX + 80 && n.x < bounds.maxX - 80 && n.z > bounds.minZ + 80 && n.z < bounds.maxZ - 80;
+      if (interior) candidates.push({ id: nodeId, x: n.x, z: n.z, score: av });
     }
   });
+  candidates.sort((a, b) => b.score - a.score);
+  const chosen: { x: number; z: number }[] = [];
+  for (const c of candidates) {
+    if (chosen.length >= 48) break;
+    if (chosen.some((o) => Math.hypot(o.x - c.x, o.z - c.z) < 180)) continue;
+    (nodes as Map<string, any>).get(c.id).signal = true;
+    chosen.push(c);
+  }
   const net: UttaraNetwork = {
     nodes: nodes as UttaraNetwork['nodes'], edges, adjacency, buildings: [],
     bounds: { minX: bounds.minX, maxX: bounds.maxX, minZ: bounds.minZ, maxZ: bounds.maxZ },
-    source: 'OpenStreetMap via public/maps/uttara/roads.geojson (ODbL)',
+    source: 'Digitized from supplied road_network.png (public/maps/uttara/roads.geojson)',
   };
   return net;
 }
@@ -81,7 +99,8 @@ function buildingsFromGeoJSON(gj: any): Building[] {
     const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
     const w = maxX - minX, d = maxZ - minZ;
     if (w < 4 || d < 4 || w > 160 || d > 160) continue;
-    out.push({ x: (minX + maxX) / 2, z: (minZ + maxZ) / 2, w, d, h: 9 + ((i * 37) % 30), color: palette[i++ % palette.length] });
+    const hm = Number((f.properties ?? {}).height_m);
+    out.push({ x: (minX + maxX) / 2, z: (minZ + maxZ) / 2, w, d, h: Number.isFinite(hm) && hm > 0 ? hm : 9 + ((i * 37) % 30), color: palette[i++ % palette.length] });
   }
   return out;
 }

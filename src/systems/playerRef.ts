@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { SPAWN } from '../utils/geo';
 /** Mutable per-frame state shared between the 3D loop, HUD and minimap (no React re-renders). */
 export const playerRef = {
-  pos: new THREE.Vector3(0, 0, 46),
-  heading: Math.PI, // facing -z (north)
+  pos: new THREE.Vector3(SPAWN.x, 0, SPAWN.z),
+  heading: SPAWN.heading, // facing -z (north, up Jashimuddin Avenue)
   speed: 0, // m/s, signed
   steer: 0,
   braking: false,
