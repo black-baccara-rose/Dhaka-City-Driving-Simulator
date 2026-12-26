@@ -290,7 +290,7 @@ def prune_spurs(skel, iterations=9):
     return P
 
 
-def traced_features(mask, elev, highway, snap, name, max_step):
+def traced_features(mask, elev, highway, snap, name, max_step, min_len=1.2):
     skel = prune_spurs(thin(mask))
     raw = trace_segments(skel)
     feats = []
@@ -303,7 +303,14 @@ def traced_features(mask, elev, highway, snap, name, max_step):
             continue
         world = [((x - CX) * SCALE, (y - CY) * SCALE) for x, y in simple]
         L = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(world, world[1:]))
-        if L < 1.2:
+        if L < min_len:
+            continue
+        # Degenerate closed loops inside junction blobs (skeleton going
+        # out-and-back around a paint blob, start == end): they fake graph
+        # connections (their far point looks like a through-node) and block
+        # endpoint welding. The deck route has no real closed loops, and
+        # junction connectivity survives via the branch node itself.
+        if math.hypot(world[-1][0] - world[0][0], world[-1][1] - world[0][1]) < 1.5:
             continue
         key = (tuple(round(v) for v in world[0]), tuple(round(v) for v in world[-1]), round(L))
         rkey = (key[1], key[0], key[2])
@@ -424,8 +431,139 @@ def weld_deck(feats, max_dist):
     print(f"weld deck-deck: {welded} endpoints joined")
 
 
-weld_deck(deck_feats, 90)
+def _elev_graph(feat_lists):
+    """Exact rounded-key graph over elevated features: node key -> neighbour keys."""
+    adj = collections.defaultdict(set)
+    for feats in feat_lists:
+        for f in feats:
+            ks = []
+            for lon, lat in f["geometry"]["coordinates"]:
+                x, z = to_local(lon, lat)
+                ks.append(f"{round(x)},{round(z)}")
+            for a, b in zip(ks, ks[1:]):
+                if a != b:
+                    adj[a].add(b)
+                    adj[b].add(a)
+    return adj
+
+
+def _dangling_ends(feats, adj):
+    """(feat, at_start, x, z) for feature endpoints whose graph degree is 1."""
+    ends = []
+    for f in feats:
+        cs = f["geometry"]["coordinates"]
+        for at_start in (True, False):
+            lon, lat = cs[0] if at_start else cs[-1]
+            x, z = to_local(lon, lat)
+            if len(adj.get(f"{round(x)},{round(z)}", ())) == 1:
+                ends.append((f, at_start, x, z))
+    return ends
+
+
+def weld_cross_elevated(deck_feats, ramp_feats, max_dist=90):
+    """Join dangling deck tips to the nearest ramp vertex and dangling ramp
+    tips to the nearest deck vertex. Where a ramp meets the deck the paint
+    changes colour (yellow -> green) mid-junction, so deck-only and
+    ramp-only welds both miss the join: the ramp is left floating at
+    ground level and the deck ending in air. This cross-weld restores
+    those joins deterministically (exact shared coordinates)."""
+    for src, dst, label in ((deck_feats, ramp_feats, "deck->ramp"),
+                            (ramp_feats, deck_feats, "ramp->deck")):
+        adj = _elev_graph([deck_feats, ramp_feats])
+        welded = 0
+        for f, at_start, x, z in _dangling_ends(src, adj):
+            pts = []
+            for g in dst:
+                if g is f:
+                    continue
+                for lon, lat in g["geometry"]["coordinates"]:
+                    pts.append(to_local(lon, lat))
+            if not pts:
+                continue
+            T = np.array(pts)
+            d = np.hypot(T[:, 0] - x, T[:, 1] - z)
+            j = int(np.argmin(d))
+            if 1.0 < d[j] <= max_dist:
+                tx, tz = float(T[j, 0]), float(T[j, 1])
+                cs = f["geometry"]["coordinates"]
+                if at_start:
+                    cs.insert(0, to_lonlat(tx, tz))
+                else:
+                    cs.append(to_lonlat(tx, tz))
+                welded += 1
+        print(f"weld cross {label}: {welded} endpoints joined")
+
+
+def prune_isolated_elevated(deck_feats, ramp_feats, ground_world):
+    """Drop elevated fragments that connect to nothing (loader snapping
+    could never reach them): exact-key components whose endpoints are all
+    beyond snap range of the ground network and of other elevated
+    components, plus micro fragments under 12 m. These are skeleton
+    double-line artifacts that would render as floating road stubs."""
+    all_feats = [("deck", f) for f in deck_feats] + [("ramp", f) for f in ramp_feats]
+    parent = list(range(len(all_feats)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner = {}
+    for i, (_, f) in enumerate(all_feats):
+        for lon, lat in f["geometry"]["coordinates"]:
+            x, z = to_local(lon, lat)
+            k = f"{round(x)},{round(z)}"
+            if k in owner:
+                ra, rb = find(i), find(owner[k])
+                if ra != rb:
+                    parent[ra] = rb
+            else:
+                owner[k] = i
+    comps = collections.defaultdict(list)
+    for i in range(len(all_feats)):
+        comps[find(i)].append(i)
+    ground = np.array(ground_world) if ground_world else None
+    drop = set()
+    for root, idxs in comps.items():
+        L = 0.0
+        ends = []  # (x, z, is_deck_feature)
+        for i in idxs:
+            cls_i, f = all_feats[i]
+            pts = [to_local(lon, lat) for lon, lat in f["geometry"]["coordinates"]]
+            L += sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+            ends.append((pts[0][0], pts[0][1], cls_i == "deck"))
+            ends.append((pts[-1][0], pts[-1][1], cls_i == "deck"))
+        others = []
+        for i2, (_, f2) in enumerate(all_feats):
+            if find(i2) == root:
+                continue
+            for lon, lat in f2["geometry"]["coordinates"]:
+                others.append(to_local(lon, lat))
+        O = np.array(others) if others else None
+        linked = False
+        for (x, z, is_deck) in ends:
+            if O is not None and float(np.min(np.hypot(O[:, 0] - x, O[:, 1] - z))) <= (24 if is_deck else 85):
+                linked = True
+                break
+            if not is_deck and ground is not None and \
+                    float(np.min(np.hypot(ground[:, 0] - x, ground[:, 1] - z))) <= 85:
+                linked = True
+                break
+        if not linked or L < 12:
+            drop.update(idxs)
+            print(f"prune isolated {all_feats[idxs[0]][0]} fragment: "
+                  f"{len(idxs)} feats, {L:.1f} m, unlinked -> dropped")
+    return ([f for i, (c, f) in enumerate(all_feats) if c == "deck" and i not in drop],
+            [f for i, (c, f) in enumerate(all_feats) if c == "ramp" and i not in drop])
+
+
+weld_deck(deck_feats, 120)
+deck_vertices = [to_local(lon, lat) for f in deck_feats
+                 for lon, lat in f["geometry"]["coordinates"]]
 weld_endpoints(ramp_feats, list(existing_vertices) + deck_vertices, 90, "ramp-ground/deck")
+weld_cross_elevated(deck_feats, ramp_feats, 120)
+deck_feats, ramp_feats = prune_isolated_elevated(deck_feats, ramp_feats, existing_vertices)
 out.extend(deck_feats)
 out.extend(ramp_feats)
 

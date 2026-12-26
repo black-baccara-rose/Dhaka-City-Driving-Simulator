@@ -4,6 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import type { UttaraNetwork } from '../maps/types';
 import { signalState, axisOf } from '../maps/signals';
 import { mulberry32 } from '../maps/fallbackNetwork';
+import TollGates from './TollGates';
 
 function facadeTexture() {
   const c = document.createElement('canvas'); c.width = 128; c.height = 256;
@@ -233,6 +234,87 @@ export default function City({ network }: { network: UttaraNetwork }) {
         sb = pushQuad(steelPos, steelIdx, sb, [L_R, R_R, [R_Ti[0], ny + 0.98, R_Ti[2]], [L_Ti[0], ny + 0.98, L_Ti[2]]]);
       });
     }
+    // ---- parapet corner fans: at elevated nodes, connect consecutive
+    // incident edges' cross-sections with mitered corner surfaces on the
+    // outside of bends (sectors < 180°) so the railing runs continuous
+    // around corners/junctions instead of leaving scattered gaps ----
+    {
+      const inc = new Map<string, { e: any; atA: boolean }[]>();
+      for (const e of network.edges) {
+        if (e.cls !== 'deck' && e.cls !== 'ramp') continue;
+        if (!inc.has(e.a)) inc.set(e.a, []);
+        if (!inc.has(e.b)) inc.set(e.b, []);
+        inc.get(e.a)!.push({ e, atA: true });
+        inc.get(e.b)!.push({ e, atA: false });
+      }
+      const profAt = (e: any, atA: boolean, side: number) => {
+        const dx = e.bx - e.ax, dz = e.bz - e.az, L = Math.hypot(dx, dz) || 1;
+        const ux = dx / L, uz = dz / L, rx = -uz, rz = ux, hw = e.width / 2;
+        const nx = atA ? e.ax : e.bx, nz = atA ? e.az : e.bz, ny = atA ? e.yA : e.yB;
+        const so = (hw - 0.10) * side, si = (hw - 0.45) * side;
+        const P = (off: number, h: number) => [nx + rx * off, ny + h, nz + rz * off];
+        return {
+          away: atA ? [-ux, -uz] : [ux, uz], perp: [rx, rz],
+          oB: P(so, -0.05), oT: P(so, 0.55), iT: P(si, 0.55), iB: P(si, 0),
+          sOB: P(so, 0.84), sOT: P(so, 0.98), sIT: P(si, 0.98), sIB: P(si, 0.84),
+          mid: P((hw - 0.275) * side, 0),
+        };
+      };
+      const miterPt = (pa: number[], da: number[], pb: number[], db: number[]) => {
+        const den = da[0] * db[1] - da[1] * db[0];
+        if (Math.abs(den) < 1e-6) return [(pa[0] + pb[0]) / 2, pa[1], (pa[2] + pb[2]) / 2];
+        const t = ((pb[0] - pa[0]) * db[1] - (pb[2] - pa[2]) * db[0]) / den;
+        return [pa[0] + da[0] * t, pa[1], pa[2] + da[1] * t];
+      };
+      inc.forEach((list) => {
+        if (list.length < 2) return;
+        const items = list.map(({ e, atA }) => {
+          const p0 = profAt(e, atA, 1);
+          return { e, atA, away: p0.away, perp: p0.perp, ang: Math.atan2(p0.away[1], p0.away[0]) };
+        }).sort((a, b) => a.ang - b.ang);
+        for (let i = 0; i < items.length; i++) {
+          const A = items[i], B = items[(i + 1) % items.length];
+          let gap = B.ang - A.ang;
+          if (i === items.length - 1) gap += Math.PI * 2;
+          if (gap < 0.1 || gap >= Math.PI) continue; // convex corners only
+          const sideA = (A.perp[0] * B.away[0] + A.perp[1] * B.away[1]) >= 0 ? 1 : -1;
+          const sideB = (B.perp[0] * A.away[0] + B.perp[1] * A.away[1]) >= 0 ? 1 : -1;
+          const PA = profAt(A.e, A.atA, sideA), PB = profAt(B.e, B.atA, sideB);
+          const M = (ka: number[], kb: number[]) => miterPt(ka, A.away, kb, B.away);
+          const mOB = M(PA.oB, PB.oB), mOT = M(PA.oT, PB.oT), mIT = M(PA.iT, PB.iT), mIB = M(PA.iB, PB.iB);
+          const mSOB = M(PA.sOB, PB.sOB), mSOT = M(PA.sOT, PB.sOT), mSIT = M(PA.sIT, PB.sIT), mSIB = M(PA.sIB, PB.sIB);
+          rb = pushQuad(railPos, railIdx, rb, [PA.oB, mOB, mOT, PA.oT]);
+          rb = pushQuad(railPos, railIdx, rb, [mOB, PB.oB, PB.oT, mOT]);
+          rb = pushQuad(railPos, railIdx, rb, [PA.oT, mOT, mIT, PA.iT]);
+          rb = pushQuad(railPos, railIdx, rb, [mOT, PB.oT, PB.iT, mIT]);
+          rb = pushQuad(railPos, railIdx, rb, [PA.iT, mIT, mIB, PA.iB]);
+          rb = pushQuad(railPos, railIdx, rb, [mIT, PB.iT, PB.iB, mIB]);
+          sb = pushQuad(steelPos, steelIdx, sb, [PA.sOB, mSOB, mSOT, PA.sOT]);
+          sb = pushQuad(steelPos, steelIdx, sb, [mSOB, PB.sOB, PB.sOT, mSOT]);
+          sb = pushQuad(steelPos, steelIdx, sb, [PA.sOT, mSOT, mSIT, PA.sIT]);
+          sb = pushQuad(steelPos, steelIdx, sb, [mSOT, PB.sOT, PB.sIT, mSIT]);
+          sb = pushQuad(steelPos, steelIdx, sb, [PA.sIT, mSIT, mSIB, PA.sIB]);
+          sb = pushQuad(steelPos, steelIdx, sb, [mSIT, PB.sIT, PB.sIB, mSIB]);
+          const mm = M(PA.mid, PB.mid); // corner post on the miter point
+          postPts.push({ x: mm[0], z: mm[2], y0: mm[1] + 0.55, y1: mm[1] + 0.98, ry: Math.atan2(A.away[0], A.away[1]) });
+        }
+      });
+    }
+    // dedupe railing posts closer than 2.4 m (per-edge spacing resets at
+    // segment boundaries otherwise look scattered/clustered)
+    const postGrid = new Map<string, { x: number; z: number }[]>();
+    const keptPosts = postPts.filter((p) => {
+      const gx = Math.floor(p.x / 3), gz = Math.floor(p.z / 3);
+      for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iz = gz - 1; iz <= gz + 1; iz++) {
+        for (const q of postGrid.get(`${ix},${iz}`) ?? []) {
+          if (Math.hypot(p.x - q.x, p.z - q.z) < 2.4) return false;
+        }
+      }
+      const k = `${gx},${gz}`;
+      if (!postGrid.has(k)) postGrid.set(k, []);
+      postGrid.get(k)!.push({ x: p.x, z: p.z });
+      return true;
+    });
     const elevGeom = new THREE.BufferGeometry();
     elevGeom.setAttribute('position', new THREE.Float32BufferAttribute(elevPos, 3));
     elevGeom.setIndex(elevIdx);
@@ -253,7 +335,7 @@ export default function City({ network }: { network: UttaraNetwork }) {
       signals.push({ x: n.x + 9, z: n.z - 9, axis: 'NS' });
       signals.push({ x: n.x - 9, z: n.z + 9, axis: 'EW' });
     });
-    return { flat, treePts, lampPts, dashPts, signals, junctionInset, elevGeom, railGeom, steelGeom, pillarPts, postPts };
+    return { flat, treePts, lampPts, dashPts, signals, junctionInset, elevGeom, railGeom, steelGeom, pillarPts, postPts: keptPosts };
   }, [network]);
 
   const facade = useMemo(() => facadeTexture(), []);
@@ -405,6 +487,9 @@ export default function City({ network }: { network: UttaraNetwork }) {
         <cylinderGeometry args={[0.55, 0.72, 1, 10]} />
         <meshStandardMaterial color="#8f979e" roughness={0.9} />
       </instancedMesh>
+
+      {/* toll plaza gates (gantry + sign + booth + animated barrier) */}
+      <TollGates tolls={network.tolls} />
 
       {/* buildings + roofs + shop awnings */}
       <instancedMesh key={`b${network.buildings.length}`} ref={bldRef} args={[undefined, undefined, network.buildings.length]} castShadow receiveShadow>
