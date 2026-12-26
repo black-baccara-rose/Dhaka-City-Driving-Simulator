@@ -4,7 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import type { UttaraNetwork } from '../maps/types';
 import { playerRef } from '../systems/playerRef';
 import { SPAWN } from '../utils/geo';
-import { getFuelStations, type FuelStation } from './fuelStations';
+import { getFuelStations, type FuelStation } from './fuelStationData';
 import { SimpleWheel } from '../vehicles/carModel';
 import { useGameStore } from '../stores/useGameStore';
 

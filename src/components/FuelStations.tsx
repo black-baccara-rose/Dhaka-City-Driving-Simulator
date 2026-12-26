@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import * as THREE from 'three';
 import type { UttaraNetwork } from '../maps/types';
-import { getFuelStations } from './fuelStations';
+import { getFuelStations } from './fuelStationData';
 
 function signTexture() {
   const c = document.createElement('canvas');
