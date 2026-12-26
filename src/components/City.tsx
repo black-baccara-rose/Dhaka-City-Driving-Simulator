@@ -194,9 +194,15 @@ export default function City({ network }: { network: UttaraNetwork }) {
       const oOut = hw - 0.10, oIn = hw - 0.45, oMid = hw - 0.275, pTop = 0.55, rTop = 0.98, rBot = 0.84;
       // rails stop short at merge mouths (ramp<->deck, ramp<->ground) so no
       // parapet crosses the lane; short stubs between two mouths get no rail
-      const trimA = isMergeNode(e.a) ? Math.min(hw, len * 0.4) : 0;
-      const trimB = isMergeNode(e.b) ? Math.min(hw, len * 0.4) : 0;
-      const railLen = stubEdges.has(e) ? 0 : len - trimA - trimB; // stubs: ribbon only, no parapet across the lane
+      let trimA = isMergeNode(e.a) ? Math.min(hw, len * 0.4) : 0;
+      let trimB = isMergeNode(e.b) ? Math.min(hw, len * 0.4) : 0;
+      if (e.cls === 'ramp') {
+        // first stretch of the climb stays open: no railing until the road
+        // has risen ~2 m off the ground (entry flare at the ramp foot)
+        if (e.yA <= e.yB && e.yB > e.yA) trimA = Math.max(trimA, Math.min(len * 0.6, ((2 - e.yA) / (e.yB - e.yA)) * len));
+        else if (e.yA > e.yB) trimB = Math.max(trimB, Math.min(len * 0.6, ((2 - e.yB) / (e.yA - e.yB)) * len));
+      }
+      const railLen = stubEdges.has(e) || (e.cls === 'ramp' && Math.max(e.yA, e.yB) < 2) ? 0 : len - trimA - trimB; // stubs/low ramp feet: ribbon only
       const rAx = e.ax + dx * (trimA / len), rAz = e.az + dz * (trimA / len), rAy = e.yA + (e.yB - e.yA) * (trimA / len);
       const rBx = e.ax + dx * ((len - trimB) / len), rBz = e.az + dz * ((len - trimB) / len), rBy = e.yA + (e.yB - e.yA) * ((len - trimB) / len);
       for (const side of [1, -1]) {
@@ -231,7 +237,7 @@ export default function City({ network }: { network: UttaraNetwork }) {
       const ryE = Math.atan2(dx, dz);
       for (let d = Math.max(2, trimA + 1.5); railLen > 3 && d < len - trimB - 1; d += 4) {
         const t = d / len, y = e.yA + (e.yB - e.yA) * t;
-        if (y < 0.8) continue;
+        if (y < (e.cls === 'ramp' ? 2.0 : 0.8)) continue; // posts only once the climb is up
         for (const side of [1, -1]) {
           postPts.push({ x: e.ax + dx * t + rx * oMid * side, z: e.az + dz * t + rz * oMid * side, y0: y + pTop, y1: y + rTop, ry: ryE });
         }

@@ -31,13 +31,17 @@ function edgeBetween(net: UttaraNetwork, a: string, b: string): MapEdge | undefi
   return m.get(`${a}|${b}`);
 }
 
-function chooseNext(net: UttaraNetwork, from: string, exclude: string): string {
+function chooseNext(net: UttaraNetwork, from: string, exclude: string, type?: VType): string {
   const ns = net.adjacency.get(from) ?? [];
   const opts = ns.filter((n) => n !== exclude);
   // layer-aware turns: traffic on the overbridge deck stays on deck/ramps and
-  // never drops straight off the side at a crossing node (and vice versa)
+  // never drops straight off the side at a crossing node (and vice versa).
+  // Cars only on the bridge: buses/CNG/rickshaws/motorcycles never climb.
   const inCls = edgeBetween(net, exclude, from)?.cls;
-  const allowed = (c: EdgeCls) => !inCls || inCls === 'ramp' || c === 'ramp' || (inCls === 'deck' ? c === 'deck' : c === 'main' || c === 'branch');
+  const allowed = (c: EdgeCls) => {
+    if ((c === 'deck' || c === 'ramp') && type && type !== 'car') return false;
+    return !inCls || inCls === 'ramp' || c === 'ramp' || (inCls === 'deck' ? c === 'deck' : c === 'main' || c === 'branch');
+  };
   const layered = opts.filter((n) => allowed(edgeBetween(net, from, n)?.cls ?? 'branch'));
   const pool = layered.length ? layered : opts.length ? opts : ns;
   return pool[Math.floor(Math.random() * pool.length)] ?? from;
@@ -334,9 +338,10 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
   const initial = useMemo(() => {
     const list: Agent[] = [];
     const longEdges = network.edges.filter((e) => Math.hypot(e.bx - e.ax, e.bz - e.az) > 28);
-    const nearEdges = longEdges.filter((e) => Math.hypot((e.ax + e.bx) / 2 - SPAWN.x, (e.az + e.bz) / 2 - SPAWN.z) < 750);
-    const pickEdge = (nearOnly: boolean) => {
-      const pool = nearOnly && nearEdges.length ? nearEdges : longEdges.length ? longEdges : network.edges;
+    const pickEdge = (nearOnly: boolean, groundOnly: boolean) => {
+      const base = groundOnly ? longEdges.filter((e) => e.cls === 'main' || e.cls === 'branch') : longEdges;
+      const nearEdges = base.filter((e) => Math.hypot((e.ax + e.bx) / 2 - SPAWN.x, (e.az + e.bz) / 2 - SPAWN.z) < 750);
+      const pool = nearOnly && nearEdges.length ? nearEdges : base.length ? base : network.edges;
       let e = pool[Math.floor(Math.random() * pool.length)];
       for (let tries = 0; tries < 16 && Math.hypot((e.ax + e.bx) / 2 - SPAWN.x, (e.az + e.bz) / 2 - SPAWN.z) < 60; tries++) {
         e = pool[Math.floor(Math.random() * pool.length)];
@@ -345,12 +350,13 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
     };
     for (let i = 0; i < count; i++) {
       // half of the traffic starts near the player so the streets feel alive immediately
-      const e = pickEdge(i % 2 === 0);
+      const type0 = TYPES[i % TYPES.length];
+      const e = pickEdge(i % 2 === 0, type0 !== 'car'); // only cars spawn on the overbridge
       const flip = Math.random() < 0.5;
       const cur = flip ? e.b : e.a, next = flip ? e.a : e.b;
       const cn = network.nodes.get(cur)!, nn = network.nodes.get(next)!;
       const len = Math.hypot(nn.x - cn.x, nn.z - cn.z);
-      const type = TYPES[i % TYPES.length];
+      const type = type0;
       const d0 = Math.random() * len * 0.8;
       const ux0 = len > 0 ? (nn.x - cn.x) / len : 0, uz0 = len > 0 ? (nn.z - cn.z) / len : 1;
       const lane0 = type === 'rickshaw' || type === 'motorcycle' ? 1.1 : 2.1;
@@ -385,6 +391,7 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
           const mx = (e.ax + e.bx) / 2, mz = (e.az + e.bz) / 2;
           const dm = Math.hypot(mx - playerRef.pos.x, mz - playerRef.pos.z);
           if (dm < 260 || dm > 780 || Math.hypot(e.bx - e.ax, e.bz - e.az) < 28) continue;
+          if (a.type !== 'car' && (e.cls === 'deck' || e.cls === 'ramp')) continue; // bridge is cars-only
           const flip = Math.random() < 0.5;
           a.cur = flip ? e.b : e.a; a.next = flip ? e.a : e.b; a.prev = flip ? e.a : e.b;
           const cn0 = network.nodes.get(a.cur), nn0 = network.nodes.get(a.next);
@@ -435,7 +442,7 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
 
       if (a.dist >= len) {
         a.prev = a.cur; a.cur = a.next;
-        a.next = chooseNext(network, a.cur, a.prev);
+        a.next = chooseNext(network, a.cur, a.prev, a.type);
         a.dist = 0;
         const nn2 = network.nodes.get(a.next);
         if (nn2) { const c2 = network.nodes.get(a.cur)!; a.heading = Math.atan2(nn2.x - c2.x, nn2.z - c2.z); }

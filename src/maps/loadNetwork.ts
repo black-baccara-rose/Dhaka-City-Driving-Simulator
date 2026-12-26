@@ -1,6 +1,14 @@
 import type { UttaraNetwork, MapEdge, Building, EdgeCls, TollPoint } from './types';
 
 export const DECK_Y = 6; // overbridge deck height in metres
+
+/** NE airport site on the three long straight roads (local +X along the
+ *  strips, +Z toward the city). Buildings are cleared out of this rect. */
+export const AIRPORT_SITE = {
+  x: 1545, z: -110,
+  ry: Math.atan2(-0.8158, 0.5785),
+  ux: 0.5785, uz: 0.8158,
+};
 import { buildFallbackNetwork, placeBuildings } from './fallbackNetwork';
 import { latLonToLocal, keyOf } from '../utils/geo';
 
@@ -622,6 +630,115 @@ function buildingsFromGeoJSON(gj: any): Building[] {
   return out;
 }
 
+/**
+ * Buildings were generated against the old digitized network; after the
+ * paint rebuild many plots overlap the new roads. Push every footprint to
+ * >=2 m clear of ground-road ribbons (buildings/shops/gardens sit behind
+ * the sidewalk line), drop plots that still cannot fit, and drop any plot
+ * intersecting the overbridge deck/ramp ribbons (nothing stands on the bridge).
+ * Clearance is measured on sampled footprint-perimeter points so corners
+ * count, not just the centre projection.
+ */
+function enforceBuildingClearance(net: UttaraNetwork) {
+  const ground = net.edges.filter((e) => e.cls === 'main' || e.cls === 'branch');
+  const elev = net.edges.filter((e) => e.cls === 'deck' || e.cls === 'ramp');
+  if (!net.buildings.length || !ground.length) return;
+  // airport plot (NE strips): keep the whole terminal/apron rect clear
+  net.buildings = net.buildings.filter((bd) => {
+    const lx = (bd.x - AIRPORT_SITE.x) * AIRPORT_SITE.ux + (bd.z - AIRPORT_SITE.z) * AIRPORT_SITE.uz;
+    const lz = (bd.x - AIRPORT_SITE.x) * -AIRPORT_SITE.uz + (bd.z - AIRPORT_SITE.z) * AIRPORT_SITE.ux;
+    return !(Math.abs(lx) < 215 && Math.abs(lz) < 175);
+  });
+  const TARGET = 2.15; // aim a touch past 2 m: samples sit between perimeter points
+  const CELL = 120;
+  const grid = new Map<string, number[]>();
+  ground.forEach((e, i) => {
+    const k = `${Math.floor((e.ax + e.bx) / 2 / CELL)},${Math.floor((e.az + e.bz) / 2 / CELL)}`;
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k)!.push(i);
+  });
+  const nearGround = (x: number, z: number): MapEdge[] => {
+    const out: MapEdge[] = [];
+    const gx = Math.floor(x / CELL), gz = Math.floor(z / CELL);
+    for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iz = gz - 1; iz <= gz + 1; iz++) {
+      for (const i of grid.get(`${ix},${iz}`) ?? []) out.push(ground[i]);
+    }
+    return out;
+  };
+  // footprint perimeter sample offsets in world axes (corners + quarter points)
+  const perimOf = (bd: Building): [number, number][] => {
+    const ry = bd.ry ?? 0;
+    const ux = Math.cos(ry), uz = -Math.sin(ry), vx = Math.sin(ry), vz = Math.cos(ry);
+    const hw = bd.w / 2, hd = bd.d / 2;
+    const pts: [number, number][] = [];
+    for (const s of [-1, -0.5, 0, 0.5, 1]) {
+      pts.push([ux * hw * s + vx * hd, uz * hw * s + vz * hd]);
+      pts.push([ux * hw * s - vx * hd, uz * hw * s - vz * hd]);
+      pts.push([ux * hd * s + vx * hw, uz * hd * s + vz * hw]);
+      pts.push([ux * hd * s - vx * hw, uz * hd * s - vz * hw]);
+    }
+    return pts;
+  };
+  type ClearHit = { c: number; nx: number; nz: number; e: MapEdge };
+  const clearanceEdge = (offs: [number, number][], x: number, z: number, e: MapEdge): ClearHit => {
+    const dx = e.bx - e.ax, dz = e.bz - e.az, l2 = dx * dx + dz * dz || 1e-6;
+    let bestC = Infinity, bnx = 0, bnz = 0;
+    for (const [ox, oz] of offs) {
+      const px = x + ox, pz = z + oz;
+      let t = ((px - e.ax) * dx + (pz - e.az) * dz) / l2;
+      t = Math.max(0, Math.min(1, t));
+      const qx = e.ax + dx * t, qz = e.az + dz * t;
+      const ddx = px - qx, ddz = pz - qz;
+      const dist = Math.hypot(ddx, ddz);
+      const c = dist - e.width / 2;
+      if (c < bestC) {
+        bestC = c;
+        if (dist > 1e-4) { bnx = ddx / dist; bnz = ddz / dist; } else { bnx = -dz; bnz = dx; const il = Math.hypot(bnx, bnz) || 1; bnx /= il; bnz /= il; }
+      }
+    }
+    return { c: bestC, nx: bnx, nz: bnz, e };
+  };
+  const evalAt = (bd: Building, offs: [number, number][], x: number, z: number) => {
+    const hits = nearGround(x, z).map((e) => clearanceEdge(offs, x, z, e)).sort((a, b) => a.c - b.c);
+    return { c: hits.length ? hits[0].c : Infinity, hits };
+  };
+  // greedy fit: each step tries push-outs from the nearest roads plus slides
+  // along the worst road, keeps the candidate with the best true clearance
+  for (const bd of net.buildings) {
+    const offs = perimOf(bd);
+    let cur = evalAt(bd, offs, bd.x, bd.z);
+    for (let step = 0; step < 8 && cur.c < TARGET; step++) {
+      const cands: [number, number][] = [];
+      for (const r of cur.hits.slice(0, 3)) {
+        const need = Math.max(0, TARGET - r.c);
+        const ex = r.e.bx - r.e.ax, ez = r.e.bz - r.e.az, el = Math.hypot(ex, ez) || 1;
+        const tx = ex / el, tz = ez / el;
+        const bx = bd.x + r.nx * (need + 0.4), bz = bd.z + r.nz * (need + 0.4);
+        cands.push([bx, bz]);
+        for (const s of [18, 36]) { cands.push([bx + tx * s, bz + tz * s]); cands.push([bx - tx * s, bz - tz * s]); }
+      }
+      let bestX = bd.x, bestZ = bd.z, bestC = cur.c;
+      for (const [cx, cz] of cands) {
+        const ev = evalAt(bd, offs, cx, cz);
+        if (ev.c > bestC) { bestC = ev.c; bestX = cx; bestZ = cz; }
+      }
+      if (bestC <= cur.c + 1e-6) break;
+      bd.x = bestX; bd.z = bestZ;
+      cur = evalAt(bd, offs, bd.x, bd.z);
+    }
+  }
+  net.buildings = net.buildings.filter((bd) => {
+    const offs = perimOf(bd);
+    if (evalAt(bd, offs, bd.x, bd.z).c < 2) return false; // no legal plot nearby
+    for (const e of elev) {
+      if (bd.x < Math.min(e.ax, e.bx) - 70 || bd.x > Math.max(e.ax, e.bx) + 70) continue;
+      if (bd.z < Math.min(e.az, e.bz) - 70 || bd.z > Math.max(e.az, e.bz) + 70) continue;
+      if (clearanceEdge(offs, bd.x, bd.z, e).c < 0.3) return false; // footprint pierces the deck/ramp
+    }
+    return true;
+  });
+}
+
 export async function loadUttaraNetwork(): Promise<UttaraNetwork> {
   const [roads, buildings] = await Promise.all([
     fetchJson('maps/uttara/roads.geojson'),
@@ -631,5 +748,6 @@ export async function loadUttaraNetwork(): Promise<UttaraNetwork> {
   if (!net) return buildFallbackNetwork();
   const b = buildings ? buildingsFromGeoJSON(buildings) : [];
   net.buildings = b.length > 20 ? b : placeBuildings(net);
+  enforceBuildingClearance(net); // >=2 m behind road ribbons; nothing on the overbridge
   return net;
 }

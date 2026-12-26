@@ -9,6 +9,7 @@ import TowService from './TowService';
 import PlayerCar from '../vehicles/PlayerCar';
 import Traffic from '../traffic/Traffic';
 import PoliceCars from './PoliceCars';
+import Airport from './Airport';
 import { useGameStore } from '../stores/useGameStore';
 import { SPAWN } from '../utils/geo';
 
@@ -97,6 +98,7 @@ export default function Scene({ network }: { network: UttaraNetwork }) {
       <Suspense fallback={null}>
         <Physics gravity={[0, -9.81, 0]}>
           <City network={network} />
+          <Airport />
           <Traffic key={trafficCount} network={network} count={trafficCount} />
           <PoliceCars network={network} count={6} />
           <PlayerCar network={network} />
