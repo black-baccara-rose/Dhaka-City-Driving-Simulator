@@ -54,7 +54,7 @@ On-screen touch buttons are included for mobile/tablet play.
 - **Session stats** — HUD shows trip odometer and session top speed under the fuel gauge.
 - **Credit** — “Made by **MDHH GROUP**” (mdhh-group.netlify.app) in the main menu footer, pause menu and Credits tab.
 
-## 🌉 New map: overbridge + ramps + toll plaza (v1.11–v1.15)
+## 🌉 New map: overbridge + ramps + toll plaza (v1.11–v1.16)
 
 The world now follows the new **`road_network-2.png`**:
 

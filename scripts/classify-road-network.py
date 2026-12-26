@@ -85,21 +85,30 @@ stats = collections.Counter()
 
 
 def segment_vote(p1, p2):
-    """Majority main/branch vote along one segment (yellow counts as main)."""
+    """Majority main/branch vote along one segment (yellow counts as main).
+
+    Samples across a +-14 m perpendicular band, not just on the centre-line:
+    repainted roads in the new paint can sit a few pixels off the old
+    centre-line, and a single-line sample would miss their colour entirely."""
     x1, z1 = p1
     x2, z2 = p2
     L = math.hypot(x2 - x1, z2 - z1)
     n = max(1, int(L // 6))
+    ux = (x2 - x1) / L if L > 0 else 1.0
+    uz = (z2 - z1) / L if L > 0 else 0.0
+    rx, rz = -uz, ux
     main = branch = 0
     for i in range(n):
         t = (i + 0.5) / n
-        px, py = px_at(x1 + (x2 - x1) * t, z1 + (z2 - z1) * t)
-        if 0 <= px < W and 0 <= py < H:
-            c = classify_px(*img[py, px])
-            if c in ("red", "yellow"):
-                main += 1
-            elif c in ("black", "green"):
-                branch += 1
+        cxp, czp = x1 + (x2 - x1) * t, z1 + (z2 - z1) * t
+        for off in (-14.0, -7.0, 0.0, 7.0, 14.0):
+            px, py = px_at(cxp + rx * off, czp + rz * off)
+            if 0 <= px < W and 0 <= py < H:
+                c = classify_px(*img[py, px])
+                if c in ("red", "yellow"):
+                    main += 1
+                elif c in ("black", "green"):
+                    branch += 1
     return "main" if main > 0 and main * 2 >= main + branch else "branch"
 
 
@@ -337,6 +346,142 @@ r_ch, g_ch, b_ch = img[:, :, 0], img[:, :, 1], img[:, :, 2]
 yellow_mask = (r_ch > 200) & (g_ch > 170) & (b_ch < 140)
 green_mask = (g_ch > 110) & (g_ch > r_ch + 35) & (g_ch > b_ch + 35)
 print(f"yellow px {int(yellow_mask.sum())}, green px {int(green_mask.sum())}")
+
+
+# ---------------------------------------------------------------------------
+# 1b) trace ground roads that exist in the new paint but have no digitized
+#     centre-line (e.g. the NE triple highway lines): skeleton-trace the
+#     red/black masks and keep chains lying far (median > 28 m) from every
+#     existing centre-line. Repainted-offset roads stay excluded -- the
+#     perpendicular voting above already classifies those correctly.
+# ---------------------------------------------------------------------------
+def _existing_segs():
+    segs = []
+    for f in old_features:
+        if (f["properties"] or {}).get("elev"):
+            continue
+        pts = [to_local(lon, lat) for lon, lat in f["geometry"]["coordinates"]]
+        for a, b in zip(pts, pts[1:]):
+            segs.append((a, b))
+    return segs
+
+
+def _median_clearance(pts_world, segs):
+    samples = [pts_world[0]]
+    acc = 0.0
+    prev = pts_world[0]
+    for p in pts_world[1:]:
+        acc += math.hypot(p[0] - prev[0], p[1] - prev[1])
+        if acc >= 12:
+            samples.append(p)
+            acc = 0.0
+        prev = p
+    if pts_world[-1] != samples[-1]:
+        samples.append(pts_world[-1])
+    A = np.array([s[0] for s in segs])
+    B = np.array([s[1] for s in segs])
+    AB = B - A
+    den = (AB * AB).sum(axis=1)
+    den[den == 0] = 1e-9
+    ds = []
+    for (x, z) in samples:
+        AP = np.array([x, z]) - A
+        t = np.clip((AP * AB).sum(axis=1) / den, 0, 1)
+        proj = A + AB * t[:, None]
+        ds.append(float(np.min(np.hypot(proj[:, 0] - x, proj[:, 1] - z))))
+    ds.sort()
+    return ds[len(ds) // 2] if ds else 0.0
+
+
+def _trace_missing(mask, highway, name, min_len_m):
+    skel = prune_spurs(thin(mask), iterations=5)
+    raw = trace_segments(skel)
+    segs = _existing_segs()
+    ev = np.array(existing_vertices)
+    added = 0
+    for chain in raw:
+        pxpts = [(float(x), float(y)) for (y, x) in chain]
+        simple = dp_simplify(pxpts, 1.6)
+        if len(simple) < 2:
+            continue
+        world = [((x - CX) * SCALE, (y - CY) * SCALE) for x, y in simple]
+        L = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(world, world[1:]))
+        if L < min_len_m:
+            continue
+        med = _median_clearance(world, segs)
+        if med <= 28:
+            continue
+        dense = densify(world, 18)
+        coords = [to_lonlat(x, z) for x, z in dense]
+        for at_start in (True, False):
+            lonlat = coords[0] if at_start else coords[-1]
+            x, z = to_local(lonlat[0], lonlat[1])
+            d = np.hypot(ev[:, 0] - x, ev[:, 1] - z)
+            j = int(np.argmin(d))
+            if 1.0 < d[j] <= 45:
+                if at_start:
+                    coords.insert(0, to_lonlat(float(ev[j, 0]), float(ev[j, 1])))
+                else:
+                    coords.append(to_lonlat(float(ev[j, 0]), float(ev[j, 1])))
+        out.append({
+            "type": "Feature",
+            "geometry": {"type": "LineString", "coordinates": coords},
+            "properties": {
+                "highway": highway, "elev": "", "snap": 0,
+                "name": name, "oneway": "",
+                "source": "traced missing road from road_network-2.png",
+            },
+        })
+        added += 1
+        print(f"  added missing ground road ({name}): {L:.0f} m, median clearance {med:.0f} m")
+    print(f"missing-road trace ({name}): {added} chains added")
+
+
+red_mask2 = (r_ch > g_ch + 35) & (r_ch > b_ch + 35) & (r_ch > 115)
+black_mask2 = (r_ch < 160) & (g_ch < 160) & (b_ch < 160) & ~((g_ch > r_ch + 12) & (g_ch > b_ch + 12) & (g_ch > 85))
+def _weld_added_ground(start_idx):
+    """Join added missing-road chain endpoints to the nearest ground vertex
+    (existing network or another added chain) within 60 m by appending the
+    exact vertex coordinates -- fragments of one new road (split at paint
+    crossings) thereby connect into a drivable whole."""
+    added = out[start_idx:]
+    if not added:
+        return
+    all_verts = list(existing_vertices)
+    for f in added:
+        for lon, lat in f["geometry"]["coordinates"]:
+            all_verts.append(to_local(lon, lat))
+    T = np.array(all_verts)
+    cnt = collections.Counter()
+    for f in out:
+        if (f["properties"] or {}).get("elev"):
+            continue
+        cs = f["geometry"]["coordinates"]
+        cnt[tuple(cs[0])] += 1
+        cnt[tuple(cs[-1])] += 1
+    joined = 0
+    for f in added:
+        cs = f["geometry"]["coordinates"]
+        for at_start in (True, False):
+            if cnt[tuple(cs[0] if at_start else cs[-1])] > 1:
+                continue
+            lon, lat = cs[0] if at_start else cs[-1]
+            x, z = to_local(lon, lat)
+            d = np.hypot(T[:, 0] - x, T[:, 1] - z)
+            j = int(np.argmin(d))
+            if 1.0 < d[j] <= 60:
+                if at_start:
+                    cs.insert(0, to_lonlat(float(T[j, 0]), float(T[j, 1])))
+                else:
+                    cs.append(to_lonlat(float(T[j, 0]), float(T[j, 1])))
+                joined += 1
+    print(f"weld added-ground endpoints: {joined} joined")
+
+
+_added_start = len(out)
+_trace_missing(red_mask2, "primary", "Uttara road", 35)
+_trace_missing(black_mask2, "residential", "Uttara road", 100)
+_weld_added_ground(_added_start)
 
 deck_feats = traced_features(yellow_mask, "deck", "primary", 24, "Overbridge", 18)
 ramp_feats = traced_features(green_mask, "ramp", "secondary", 85, "Overbridge Ramp", 14)

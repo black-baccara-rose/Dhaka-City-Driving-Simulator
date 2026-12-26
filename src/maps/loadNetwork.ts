@@ -178,6 +178,43 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
       if (compId.get(e.a) !== undefined && compId.get(e.a) === compId.get(e.b)) removeRampEdgeAt(i);
     }
   }
+  // Prune micro deck splinters: junction paint blobs traced as a few metres
+  // of disconnected deck (floating slabs). Components of <= 2 nodes and
+  // < 10 m total length are dropped from edges + adjacency.
+  {
+    const dAdj = new Map<string, string[]>();
+    for (const e of edges) if (e.cls === 'deck') {
+      if (!dAdj.has(e.a)) dAdj.set(e.a, []);
+      if (!dAdj.has(e.b)) dAdj.set(e.b, []);
+      dAdj.get(e.a)!.push(e.b); dAdj.get(e.b)!.push(e.a);
+    }
+    const seenD = new Set<string>();
+    const drop = new Set<MapEdge>();
+    dAdj.forEach((_v, n0) => {
+      if (seenD.has(n0)) return;
+      const stack = [n0]; seenD.add(n0);
+      const members: string[] = []; let totalLen = 0;
+      while (stack.length) {
+        const u = stack.pop()!; members.push(u);
+        for (const w of dAdj.get(u) ?? []) if (!seenD.has(w)) { seenD.add(w); stack.push(w); }
+      }
+      if (members.length > 2) return;
+      const ms = new Set(members);
+      const mine: MapEdge[] = [];
+      for (const e of edges) if (e.cls === 'deck' && ms.has(e.a) && ms.has(e.b)) { totalLen += Math.hypot(e.bx - e.ax, e.bz - e.az); mine.push(e); }
+      if (totalLen >= 10) return; // a real (if short) deck piece — keep it
+      for (const e of mine) drop.add(e);
+    });
+    if (drop.size) {
+      for (let i = edges.length - 1; i >= 0; i--) if (drop.has(edges[i])) edges.splice(i, 1);
+      drop.forEach((e) => {
+        for (const [u, v] of [[e.a, e.b], [e.b, e.a]] as const) {
+          const arr = adjacency.get(u); if (!arr) continue;
+          const ix = arr.indexOf(v); if (ix >= 0) arr.splice(ix, 1);
+        }
+      });
+    }
+  }
   // Stitch dangling deck tips across paint gaps: where the yellow line is
   // overdrawn by other colours the skeleton trace breaks, leaving a visible
   // gap in the deck ribbon (and a graph component traffic cannot reach).
@@ -235,6 +272,73 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
         adjacency.get(u)!.push(v);
         adjacency.get(v)!.push(u);
       }
+    }
+  }
+  // Stitch small disconnected GROUND fragments into the main network: where
+  // the paint is redrawn (or the elevated line overdraws a surface road) the
+  // traced centre-lines break into orphan pieces — visible roads that graph
+  // logic (traffic routing) can never reach. Repeatedly join the nearest
+  // endpoint (of a small component) to a node of another component (<= 150 m).
+  {
+    const isGround = (c: EdgeCls) => c === 'main' || c === 'branch';
+    for (let round = 0; round < 60; round++) {
+      const gAdj = new Map<string, string[]>();
+      const gEdgeOf = new Map<string, MapEdge>();
+      for (const e of edges) {
+        if (!isGround(e.cls)) continue;
+        if (!gAdj.has(e.a)) gAdj.set(e.a, []);
+        if (!gAdj.has(e.b)) gAdj.set(e.b, []);
+        gAdj.get(e.a)!.push(e.b); gAdj.get(e.b)!.push(e.a);
+        if (!gEdgeOf.has(e.a)) gEdgeOf.set(e.a, e);
+        if (!gEdgeOf.has(e.b)) gEdgeOf.set(e.b, e);
+      }
+      const compOf = new Map<string, number>();
+      const compNodes = new Map<number, string[]>();
+      let nc = 0;
+      gAdj.forEach((_v, n) => {
+        if (compOf.has(n)) return;
+        const stack = [n]; compOf.set(n, nc);
+        const members: string[] = [];
+        while (stack.length) {
+          const u = stack.pop()!; members.push(u);
+          for (const w of gAdj.get(u) ?? []) if (!compOf.has(w)) { compOf.set(w, nc); stack.push(w); }
+        }
+        compNodes.set(nc, members);
+        nc++;
+      });
+      if (nc <= 1) break;
+      // sources: endpoints of small components only (the main network's own
+      // cul-de-sac ends never initiate a weld); targets: any node elsewhere.
+      const srcEnds: { id: string; c: number }[] = [];
+      compNodes.forEach((ns, c) => {
+        if (ns.length > 400) return;
+        const deg1 = ns.filter((n) => (gAdj.get(n) ?? []).length === 1);
+        for (const n of deg1.length ? deg1 : ns) srcEnds.push({ id: n, c });
+      });
+      let bestPair: [string, string] | null = null, bestD = 230;
+      for (const en of srcEnds) {
+        const ne = (nodes as Map<string, any>).get(en.id);
+        compNodes.forEach((ns, c) => {
+          if (c === en.c) return;
+          for (const m of ns) {
+            const nm = (nodes as Map<string, any>).get(m);
+            const d = Math.hypot(ne.x - nm.x, ne.z - nm.z);
+            if (d < bestD) { bestD = d; bestPair = [en.id, m]; }
+          }
+        });
+      }
+      if (!bestPair) break;
+      const [u, v] = bestPair as [string, string];
+      const tmpl = gEdgeOf.get(u) ?? gEdgeOf.get(v);
+      const nu = (nodes as Map<string, any>).get(u), nv = (nodes as Map<string, any>).get(v);
+      edges.push({
+        id: edges.length, a: u, b: v, ax: nu.x, az: nu.z, bx: nv.x, bz: nv.z,
+        width: tmpl?.width ?? 10, name: tmpl?.name ?? 'Uttara road', oneway: false,
+        avenue: (tmpl?.width ?? 10) >= 11, cls: tmpl?.cls ?? 'branch', yA: 0, yB: 0,
+      });
+      if (!adjacency.has(u)) adjacency.set(u, []);
+      if (!adjacency.has(v)) adjacency.set(v, []);
+      adjacency.get(u)!.push(v); adjacency.get(v)!.push(u);
     }
   }
   const rampAdj = new Map<string, { to: string; len: number }[]>();
@@ -346,18 +450,37 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
       segLens.push(L);
       totalPath += L;
     }
-    let best = pathNodes[0], bestErr = Infinity, acc = 0;
-    for (let i = 0; i < pathNodes.length; i++) {
-      const err = Math.abs(acc - totalPath / 2);
-      if (err < bestErr) { bestErr = err; best = pathNodes[i]; }
-      if (i < segLens.length) acc += segLens[i];
+    // toll point: arc-length midpoint ON the path, interpolated along the
+    // containing segment (position + height), so even a short direct
+    // anchor-to-anchor connector gets its gate mid-segment at ~3 m elevation
+    // instead of landing on an endpoint node.
+    let tollX = 0, tollZ = 0, tollY = DECK_Y / 2, tollRy = 0;
+    {
+      let acc2 = 0, placedT = false;
+      for (let i = 0; i < segLens.length; i++) {
+        const L = segLens[i];
+        if (!placedT && acc2 + L >= totalPath / 2) {
+          const t = L > 0 ? (totalPath / 2 - acc2) / L : 0;
+          const na = (nodes as Map<string, any>).get(pathNodes[i]);
+          const nb = (nodes as Map<string, any>).get(pathNodes[i + 1]);
+          tollX = na.x + (nb.x - na.x) * t;
+          tollZ = na.z + (nb.z - na.z) * t;
+          const ha = rampHeight.get(pathNodes[i]) ?? 0;
+          const hb = rampHeight.get(pathNodes[i + 1]) ?? DECK_Y;
+          tollY = ha + (hb - ha) * t;
+          tollRy = Math.atan2(nb.x - na.x, nb.z - na.z);
+          placedT = true;
+          break;
+        }
+        acc2 += L;
+      }
+      if (!placedT && pathNodes.length) {
+        const nn = (nodes as Map<string, any>).get(pathNodes[pathNodes.length - 1]);
+        tollX = nn.x; tollZ = nn.z;
+        tollY = rampHeight.get(pathNodes[pathNodes.length - 1]) ?? DECK_Y / 2;
+      }
     }
-    const node = (nodes as Map<string, any>).get(best);
-    let ry = 0;
-    for (const e of edges) {
-      if (e.cls === 'ramp' && (e.a === best || e.b === best)) { ry = Math.atan2(e.bx - e.ax, e.bz - e.az); break; }
-    }
-    tolls.push({ x: node.x, z: node.z, y: rampHeight.get(best) ?? DECK_Y / 2, ry });
+    tolls.push({ x: tollX, z: tollZ, y: tollY, ry: tollRy });
   });
   // Signalize only major junctions: degree >= 3 with at least two avenue-class
   // roads meeting, spaced at least 180 m apart (the digitized PNG network has a
