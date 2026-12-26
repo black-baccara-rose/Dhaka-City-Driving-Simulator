@@ -8,7 +8,7 @@ interface GameState {
   screen: Screen;
   cameraMode: CameraMode;
   quality: Quality;
-  trafficDensity: number; // 0..40 vehicles
+  trafficDensity: number; // 0..80 vehicles
   volume: number; // 0..1
   cameraSensitivity: number; // 0.5..2
   renderDistance: number; // metres
@@ -18,6 +18,9 @@ interface GameState {
   speedKmh: number;
   gear: 'P' | 'R' | 'N' | 'D';
   fuel: number;
+  damageEnabled: boolean;
+  damage: number; // 0..100
+  refuelling: boolean;
   fps: number;
   mapName: string;
   set: (p: Partial<GameState>) => void;
@@ -27,7 +30,7 @@ export const useGameStore = create<GameState>((set) => ({
   screen: 'menu',
   cameraMode: 'third',
   quality: 'medium',
-  trafficDensity: 18,
+  trafficDensity: 42,
   volume: 0.7,
   cameraSensitivity: 1,
   renderDistance: 1400,
@@ -37,6 +40,9 @@ export const useGameStore = create<GameState>((set) => ({
   speedKmh: 0,
   gear: 'P',
   fuel: 100,
+  damageEnabled: true,
+  damage: 0,
+  refuelling: false,
   fps: 60,
   mapName: 'Uttara, Dhaka (OSM pipeline)',
   set: (p) => set(p),

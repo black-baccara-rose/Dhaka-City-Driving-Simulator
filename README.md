@@ -37,27 +37,45 @@ On-screen touch buttons are included for mobile/tablet play.
 
 ## Features
 
-- **Player vehicle** — low-poly sedan with animated steering wheels + steering wheel, bicycle-model dynamics (speed-sensitive steering, drag, handbrake turns), brake lights, headlights, suspension bob/pitch/roll, building & traffic collision, fuel simulation, synthesized engine sound + horn (WebAudio, no assets).
+- **Player vehicle** — shaped low-poly sedan (extruded hood/glasshouse/roof profile, LED light bars, alloy spoke wheels, mirrors, wipers, full cockpit interior) with animated steering wheels + steering wheel, bicycle-model dynamics (speed-sensitive steering, drag, handbrake turns), brake lights, headlights, suspension bob/pitch/roll, building & traffic collision, fuel simulation, synthesized engine sound + horn (WebAudio, no assets).
 - **Cameras** — cockpit view with dashboard + turning steering wheel; smooth chase camera with rooftop collision avoidance. Switching never resets the car.
-- **AI traffic** — route-following vehicles on the road graph that respect one-way flags from the data, slow for junctions, stop at red lights (30 s NS/EW signal cycle, also rendered as 3D signal heads), keep following distance, and yield behind you. Density is adjustable (0–40).
-- **City** — instanced roads, footpaths, lane markings, ~340 buildings placed clear of roads with generated facades and colourful shop awnings, trees, street lights, a mosque with minaret and a water tower. Fully instanced rendering for the 45–60 FPS target on integrated graphics; Low quality mode for ~30 FPS.
+- **AI traffic** — route-following vehicles on the road graph that drive on the **left** (Bangladesh), slow for junctions, stop at red lights (30 s NS/EW signal cycle, also rendered as 3D signal heads), keep following distance, and yield behind you. Half the traffic spawns near the player so streets are alive immediately. Density is adjustable (0–80, default 42); vehicles that wander >1 km from the player are recycled onto nearby roads so the streets around you stay busy everywhere.
+- **Sky** — clear sky-blue (`#87CEEB`) sky and matching horizon fog with drifting low-poly clouds.
+- **Fuel pumps** — 9 fuel stations beside real roads (canopy, pump islands, DHAKA FUEL signboard, shop, price totem), marked with blue **F** icons on the minimap. Park on the forecourt to refuel — and repair damage — automatically.
+- **Car damage (toggleable)** — Settings → Car damage On/Off. When on, hard crashes accumulate damage: hood smoke/steam over 25%, power and top-speed loss, steering shake, nose-dip; shown on the HUD damage bar. Refuel/repair at a pump, or press R to reset.
+- **City** — instanced roads, footpaths and lane markings that stop cleanly at junctions (no bars across crossings), 850 road-frontage buildings oriented along their street with generated facades and colourful shop awnings, trees, street lights, a mosque with minaret and a water tower. Fully instanced rendering for the 45–60 FPS target on integrated graphics; Low quality mode for ~30 FPS.
 - **HUD** — analogue-style speedometer (with digital readout), gear indicator (P/R/N/D), fuel gauge, FPS counter, camera-mode chip, pause/reset buttons, and a live **minimap** showing the real road network, buildings, traffic, your position/heading, nearby road name and zoom controls.
-- **Menus** — main menu (Start Driving, Vehicle Selection with 8 colours, Map Selection, Settings, Credits), pause menu, and settings for graphics quality/shadows, render distance (fog), traffic density, volume and camera sensitivity.
+- **Menus** — main menu (Start Driving, Vehicle Selection with 8 colours, Map Selection, Settings, Credits), pause menu, and settings for graphics quality/shadows, render distance (fog), traffic density, car damage on/off, volume and camera sensitivity.
 - **Sound** — synthesized engine (RPM/load reactive), horn and city ambience with a volume control. No audio files needed.
 
-## 🗺️ Map data: OpenStreetMap pipeline (important, honest status)
+## 🗺️ Map data: built from the supplied `road_network.png`
 
-The game loads its world from **`public/maps/uttara/roads.geojson`** and **`buildings.geojson`** — no runtime dependency on the Overpass API. The loader (`src/maps/loadNetwork.ts`) projects lon/lat to local metres, builds the junction graph, preserves road names/classes, one-way flags and building footprints.
+The game loads its world from **`public/maps/uttara/roads.geojson`** and **`buildings.geojson`** — no runtime dependency on any external API. The loader (`src/maps/loadNetwork.ts`) projects lon/lat to local metres, builds the junction graph, and classifies roads by the line thickness measured during digitization (primary avenues → 14 m wide, secondary → 12 m, tertiary → 10 m, sector roads → 8.5 m), preserving connectivity so traffic can route everywhere.
 
-**To generate the bundled files from exact OSM geometry**, run on a machine with internet access to the Overpass API:
+The bundled GeoJSON was generated by **`scripts/digitize-road-network.py`** from the user-supplied **`public/maps/uttara/road_network.png`**: threshold → skeleton thinning → junction tracing → simplification. The result reproduces the image's layout faithfully — the Uttara sector grids (west/south-west), the central **Jashimuddin Avenue** corridor, the southern **Sonargaon Janapath** curve, and the sparser eastern roads. An overlay render of the digitized network was visually compared against the original PNG.
+
+Measured results:
+
+- 5,463 road paths → 5,894 segments, 5,113 junction nodes
+- 99.8 % of nodes reachable from the spawn point (one 8-node detached fragment)
+- Player spawns **on Jashimuddin Avenue** (0.04 m from the centreline)
+- 850 buildings placed on road-frontage plots, oriented along their street, verified clear of road edges (corner clearance check in the digitizer)
+- 9 fuel stations simulated beside roads, nearest 193 m from spawn
+- Traffic signals placed only at major avenue junctions (≥180 m apart, max 48)
+
+Regenerate anytime (requires `pillow` + `numpy`):
 
 ```bash
-npm run extract:uttara     # scripts/extract-uttara.mjs → writes both GeoJSON files
+python3 scripts/digitize-road-network.py   # PNG -> roads.geojson + buildings.geojson
 ```
 
-> ⚠️ In the sandbox where this project was built, outbound access to `overpass-api.de` is blocked (verified: the extractor reports `BLOCKED: could not reach the Overpass API` and exits without touching existing data). So the shipped GeoJSON files were produced by `scripts/generate-fallback-geojson.mjs` — an **offline fallback that mirrors the Uttara sector-grid topology** (Sectors 4/6/7/9/11/13/14, Jashimuddin Avenue, Sonargaon Janapath, Airport Road) so the game is fully playable anywhere. It is labelled as a fallback in-game (Map Selection + Credits) and in every feature's `source` property. **Run the extractor once on a connected machine to replace it with exact OSM cul-de-sacs, curves and footprints** — the game will pick the real data up automatically, with no code changes.
+Exact OpenStreetMap geometry can still be produced on a machine with internet access to the Overpass API:
 
-Map attribution: **© OpenStreetMap contributors, ODbL 1.0** (shown in-game on menus and the corner credit).
+```bash
+npm run extract:uttara     # scripts/extract-uttara.mjs -> overwrites both GeoJSON files
+```
+
+(the build sandbox cannot reach `overpass-api.de`, so the PNG-digitized network above is the shipped map). Map attribution: **© OpenStreetMap contributors, ODbL 1.0** when OSM data is used; shown in-game on menus and the corner credit.
 
 ## Architecture
 
@@ -72,8 +90,8 @@ src/
   ui/                   HUD, minimap, menus/settings
   systems/              keyboard input, mutable player ref, synthesized sound engine
   utils/                lon/lat ⇄ local-metre projection
-scripts/                extract-uttara.mjs (Overpass), generate-fallback-geojson.mjs
-public/maps/uttara/     roads.geojson, buildings.geojson (loaded at runtime)
+scripts/                digitize-road-network.py (PNG -> GeoJSON), extract-uttara.mjs (Overpass)
+public/maps/uttara/     road_network.png (source), roads.geojson, buildings.geojson
 ```
 
 Per-frame state lives in mutable refs (`playerRef`, traffic dots) so driving never triggers React re-renders; Zustand is only written at HUD refresh rate.
@@ -90,10 +108,13 @@ Per-frame state lives in mutable refs (`playerRef`, traffic dots) so driving nev
 - Dev server smoke test — `GET /`, `GET /maps/uttara/roads.geojson`, `GET /maps/uttara/buildings.geojson` all `200` ✅.
 - Map generation — 412 road segments, 311 building footprints, all buildings verified clear of road centrelines by the placement algorithm ✅.
 - Extractor failure mode — exits cleanly with instructions when Overpass is unreachable, leaving existing data untouched ✅.
+- PNG digitization — overlay render compared against `road_network.png`; graph validation: 5,113 nodes / 5,894 segments, 99.8 % of nodes reachable from spawn, spawn 0.04 m from Jashimuddin Avenue centreline, sampled buildings all clear of road centrelines ✅.
+- Junction fix — sidewalks and centre dashes inset by the widest road at each node, so nothing light-coloured crosses a junction ✅.
+- Fuel-station placement simulated in Python against the shipped GeoJSON: 9 stations, all clear of buildings, nearest 193 m from spawn ✅.
 - A headless browser was not available in the build sandbox, so in-browser drive testing is via the live preview; known minor items: traffic cones use Rapier dynamics but the player car's own collision is the custom AABB system (stable, no tunnelling at supported speeds).
 
 ## Known limitations / roadmap
 
-- Bundled map is the labelled sector-grid fallback until `npm run extract:uttara` is run with internet (see above) — after extraction, curves/cul-de-sacs and exact footprints render automatically.
+- Bundled map is digitized from the supplied `road_network.png` (line thickness from the raster decides road class; one-way flags are not present in the raster, so all digitized roads are two-way). Run `npm run extract:uttara` with internet for exact OSM geometry including one-way flags.
 - Additional cities (Gulshan/Banani, Mirpur) are stubbed in Map Selection for Phase 2.
 - GLB vehicle models can be dropped into `public/models/`; the current sedan/traffic are procedural low-poly models (zero download asset weight).

@@ -5,10 +5,12 @@ import type { UttaraNetwork } from '../maps/types';
 import { playerRef, trafficDots } from '../systems/playerRef';
 import { signalGreenFor, axisOf } from '../maps/signals';
 import { useGameStore } from '../stores/useGameStore';
+import { SPAWN } from '../utils/geo';
+import { createSedanGeometries, Sedan, SimpleWheel, type SedanGeometries } from '../vehicles/carModel';
 
 type VType = 'car' | 'bus' | 'cng' | 'rickshaw' | 'motorcycle';
 const TYPES: VType[] = ['car', 'car', 'car', 'bus', 'cng', 'cng', 'rickshaw', 'motorcycle'];
-const CRUISE: Record<VType, number> = { car: 11, bus: 7.5, cng: 6, rickshaw: 3.4, motorcycle: 9.5 };
+const CRUISE: Record<VType, number> = { car: 12, bus: 8, cng: 6.5, rickshaw: 3.6, motorcycle: 10.5 };
 const CAR_COLORS = ['#e8e8e8', '#b0b7bd', '#34558b', '#7a1f1f', '#1f4d2e', '#d8b93a', '#20303c', '#8a8f96'];
 
 interface Agent {
@@ -24,12 +26,15 @@ function chooseNext(net: UttaraNetwork, from: string, exclude: string): string {
   return pool[Math.floor(Math.random() * pool.length)] ?? from;
 }
 
-function VehicleModel({ type, color }: { type: VType; color: string }) {
+function VehicleModel({ type, color, sedanGeo }: { type: VType; color: string; sedanGeo: SedanGeometries }) {
   if (type === 'bus') return (
     <group>
       <mesh position={[0, 1.35, 0]} castShadow><boxGeometry args={[2.45, 2.3, 9.6]} /><meshStandardMaterial color={color} roughness={0.5} metalness={0.2} /></mesh>
       <mesh position={[0, 1.95, 0]}><boxGeometry args={[2.5, 0.75, 9.65]} /><meshStandardMaterial color="#16222e" metalness={0.4} roughness={0.15} /></mesh>
       <mesh position={[0, 0.65, 0]}><boxGeometry args={[2.5, 0.5, 9.65]} /><meshStandardMaterial color="#e8e8e2" roughness={0.6} /></mesh>
+      <mesh position={[-0.85, 0.85, 4.83]}><boxGeometry args={[0.45, 0.22, 0.05]} /><meshStandardMaterial color="#fff6cf" emissive="#ffe9a3" emissiveIntensity={1.2} /></mesh>
+      <mesh position={[0.85, 0.85, 4.83]}><boxGeometry args={[0.45, 0.22, 0.05]} /><meshStandardMaterial color="#fff6cf" emissive="#ffe9a3" emissiveIntensity={1.2} /></mesh>
+      <mesh position={[0, 0.95, -4.83]}><boxGeometry args={[2.1, 0.18, 0.05]} /><meshStandardMaterial color="#7a0d0d" emissive="#ff2222" emissiveIntensity={0.8} /></mesh>
       {[-3.2, 3.2].map((z) => [-1.15, 1.15].map((x) => (
         <mesh key={`${x}${z}`} position={[x, 0.42, z]} rotation={[0, 0, Math.PI / 2]}><cylinderGeometry args={[0.42, 0.42, 0.28, 14]} /><meshStandardMaterial color="#141414" /></mesh>
       )))}
@@ -44,6 +49,8 @@ function VehicleModel({ type, color }: { type: VType; color: string }) {
         <mesh key={x} position={[x, 0.28, 0.75]} rotation={[0, 0, Math.PI / 2]}><cylinderGeometry args={[0.28, 0.28, 0.16, 12]} /><meshStandardMaterial color="#141414" /></mesh>
       ))}
       <mesh position={[0, 0.28, -0.85]} rotation={[0, 0, Math.PI / 2]}><cylinderGeometry args={[0.28, 0.28, 0.16, 12]} /><meshStandardMaterial color="#141414" /></mesh>
+      <mesh position={[-0.45, 0.62, -1.07]}><boxGeometry args={[0.22, 0.12, 0.05]} /><meshStandardMaterial color="#7a0d0d" emissive="#ff2222" emissiveIntensity={0.9} /></mesh>
+      <mesh position={[0.45, 0.62, -1.07]}><boxGeometry args={[0.22, 0.12, 0.05]} /><meshStandardMaterial color="#7a0d0d" emissive="#ff2222" emissiveIntensity={0.9} /></mesh>
     </group>
   );
   if (type === 'rickshaw') return (
@@ -71,35 +78,51 @@ function VehicleModel({ type, color }: { type: VType; color: string }) {
   );
   return (
     <group>
-      <mesh position={[0, 0.55, 0]} castShadow><boxGeometry args={[1.78, 0.55, 4.1]} /><meshStandardMaterial color={color} metalness={0.5} roughness={0.35} /></mesh>
-      <mesh position={[0, 1.03, -0.1]}><boxGeometry args={[1.55, 0.5, 2.0]} /><meshStandardMaterial color="#10151c" metalness={0.35} roughness={0.15} /></mesh>
-      {[-1.35, 1.35].map((z) => [-0.8, 0.8].map((x) => (
-        <mesh key={`${x}${z}`} position={[x, 0.32, z]} rotation={[0, 0, Math.PI / 2]}><cylinderGeometry args={[0.32, 0.32, 0.22, 14]} /><meshStandardMaterial color="#141414" /></mesh>
-      )))}
+      <Sedan color={color} geometries={sedanGeo} simple />
+      <SimpleWheel x={-0.82} z={1.35} />
+      <SimpleWheel x={0.82} z={1.35} />
+      <SimpleWheel x={-0.82} z={-1.35} />
+      <SimpleWheel x={0.82} z={-1.35} />
     </group>
   );
+
 }
 
 export default function Traffic({ network, count }: { network: UttaraNetwork; count: number }) {
   const groups = useRef<(THREE.Group | null)[]>([]);
+  const sedanGeo = useMemo(() => createSedanGeometries(), []);
   const agents = useRef<Agent[]>([]);
 
   const initial = useMemo(() => {
     const list: Agent[] = [];
-    const edges = network.edges;
+    const longEdges = network.edges.filter((e) => Math.hypot(e.bx - e.ax, e.bz - e.az) > 28);
+    const nearEdges = longEdges.filter((e) => Math.hypot((e.ax + e.bx) / 2 - SPAWN.x, (e.az + e.bz) / 2 - SPAWN.z) < 750);
+    const pickEdge = (nearOnly: boolean) => {
+      const pool = nearOnly && nearEdges.length ? nearEdges : longEdges.length ? longEdges : network.edges;
+      let e = pool[Math.floor(Math.random() * pool.length)];
+      for (let tries = 0; tries < 16 && Math.hypot((e.ax + e.bx) / 2 - SPAWN.x, (e.az + e.bz) / 2 - SPAWN.z) < 60; tries++) {
+        e = pool[Math.floor(Math.random() * pool.length)];
+      }
+      return e;
+    };
     for (let i = 0; i < count; i++) {
-      let e = edges[Math.floor(Math.random() * edges.length)];
-      for (let tries = 0; tries < 12 && Math.hypot(e.ax, e.az - 46) < 90; tries++) e = edges[Math.floor(Math.random() * edges.length)];
+      // half of the traffic starts near the player so the streets feel alive immediately
+      const e = pickEdge(i % 2 === 0);
       const flip = Math.random() < 0.5;
       const cur = flip ? e.b : e.a, next = flip ? e.a : e.b;
       const cn = network.nodes.get(cur)!, nn = network.nodes.get(next)!;
       const len = Math.hypot(nn.x - cn.x, nn.z - cn.z);
+      const type = TYPES[i % TYPES.length];
+      const d0 = Math.random() * len * 0.8;
+      const ux0 = len > 0 ? (nn.x - cn.x) / len : 0, uz0 = len > 0 ? (nn.z - cn.z) / len : 1;
+      const lane0 = type === 'rickshaw' || type === 'motorcycle' ? 1.1 : 2.1;
       list.push({
-        type: TYPES[i % TYPES.length], cur, next, prev: flip ? e.a : e.b,
-        dist: Math.random() * len * 0.8, len, speed: 0,
+        type, cur, next, prev: flip ? e.a : e.b,
+        dist: d0, len, speed: CRUISE[type] * 0.6,
         heading: Math.atan2(nn.x - cn.x, nn.z - cn.z),
         color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
-        pos: new THREE.Vector3(), phase: Math.random() * 10,
+        pos: new THREE.Vector3(cn.x + ux0 * d0 + uz0 * lane0, 0, cn.z + uz0 * d0 - ux0 * lane0),
+        phase: Math.random() * 10,
       });
     }
     return list;
@@ -113,12 +136,35 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
     const list = agents.current;
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
+      // recycle vehicles that wander too far from the player back onto nearby roads,
+      // so traffic density around the player stays high everywhere on the big map
+      const dPlayer = Math.hypot(a.pos.x - playerRef.pos.x, a.pos.z - playerRef.pos.z);
+      if (dPlayer > 1050) {
+        for (let tries = 0; tries < 24; tries++) {
+          const e = network.edges[Math.floor(Math.random() * network.edges.length)];
+          const mx = (e.ax + e.bx) / 2, mz = (e.az + e.bz) / 2;
+          const dm = Math.hypot(mx - playerRef.pos.x, mz - playerRef.pos.z);
+          if (dm < 260 || dm > 780 || Math.hypot(e.bx - e.ax, e.bz - e.az) < 28) continue;
+          const flip = Math.random() < 0.5;
+          a.cur = flip ? e.b : e.a; a.next = flip ? e.a : e.b; a.prev = flip ? e.a : e.b;
+          const cn0 = network.nodes.get(a.cur), nn0 = network.nodes.get(a.next);
+          if (!cn0 || !nn0) break;
+          a.len = Math.hypot(nn0.x - cn0.x, nn0.z - cn0.z);
+          a.dist = Math.random() * a.len * 0.7;
+          a.speed = CRUISE[a.type] * 0.6;
+          a.heading = Math.atan2(nn0.x - cn0.x, nn0.z - cn0.z);
+          const ux0 = a.len > 0 ? (nn0.x - cn0.x) / a.len : 0, uz0 = a.len > 0 ? (nn0.z - cn0.z) / a.len : 1;
+          const lane0 = a.type === 'rickshaw' || a.type === 'motorcycle' ? 1.1 : 2.1;
+          a.pos.set(cn0.x + ux0 * a.dist + uz0 * lane0, 0, cn0.z + uz0 * a.dist - ux0 * lane0);
+          break;
+        }
+      }
       const cn = network.nodes.get(a.cur), nn = network.nodes.get(a.next);
       if (!cn || !nn) continue;
       const dx = nn.x - cn.x, dz = nn.z - cn.z;
       const len = Math.max(0.001, Math.hypot(dx, dz));
       const ux = dx / len, uz = dz / len;
-      const rx = -uz, rz = ux; // right-hand lane offset (Bangladesh drives on the left; offset keeps lanes separated visually)
+      const rx = -uz, rz = ux; // lateral axis; lane offset below puts vehicles on the LEFT (Bangladesh)
       const lane = a.type === 'rickshaw' || a.type === 'motorcycle' ? 1.1 : 2.1;
       const toEnd = len - a.dist;
 
@@ -154,8 +200,8 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
       const c2 = network.nodes.get(a.cur), n2 = network.nodes.get(a.next);
       let ux2 = ux, uz2 = uz;
       if (c2 && n2) { const l2 = Math.max(0.001, Math.hypot(n2.x - c2.x, n2.z - c2.z)); ux2 = (n2.x - c2.x) / l2; uz2 = (n2.z - c2.z) / l2; }
-      const px = c2 ? c2.x + ux2 * a.dist + (-uz2) * lane : a.pos.x;
-      const pz = c2 ? c2.z + uz2 * a.dist + ux2 * lane : a.pos.z;
+      const px = c2 ? c2.x + ux2 * a.dist + uz2 * lane : a.pos.x;
+      const pz = c2 ? c2.z + uz2 * a.dist - ux2 * lane : a.pos.z;
       a.pos.set(px, 0, pz);
       const targetHeading = Math.atan2(ux2, uz2);
       let dh = targetHeading - a.heading;
@@ -179,7 +225,7 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
     <group>
       {initial.map((a, i) => (
         <group key={i} ref={(el) => { groups.current[i] = el; }}>
-          <VehicleModel type={a.type} color={a.color} />
+          <VehicleModel type={a.type} color={a.color} sedanGeo={sedanGeo} />
         </group>
       ))}
     </group>

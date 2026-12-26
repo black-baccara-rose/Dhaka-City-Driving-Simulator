@@ -4,7 +4,7 @@ export interface MapEdge {
   ax: number; az: number; bx: number; bz: number;
   width: number; name: string; oneway: boolean; avenue: boolean;
 }
-export interface Building { x: number; z: number; w: number; d: number; h: number; color: string; }
+export interface Building { x: number; z: number; w: number; d: number; h: number; color: string; ry?: number; }
 export interface UttaraNetwork {
   nodes: Map<string, MapNode>;
   edges: MapEdge[];

@@ -23,11 +23,17 @@ function SettingsBody() {
         ))}
       </div>
       <label className="row">Traffic density <b>{s.trafficDensity} vehicles</b></label>
-      <input type="range" min={0} max={40} step={2} value={s.trafficDensity}
+      <input type="range" min={0} max={80} step={2} value={s.trafficDensity}
         onChange={(e) => set({ trafficDensity: Number(e.target.value) })} />
       <label className="row">Render distance <b>{Math.round(s.renderDistance)} m</b></label>
       <input type="range" min={600} max={2600} step={200} value={s.renderDistance}
         onChange={(e) => set({ renderDistance: Number(e.target.value) })} />
+      <label className="row">Car damage <b>{s.damageEnabled ? 'ON' : 'OFF'}</b></label>
+      <div className="seg">
+        <button className={s.damageEnabled ? 'sel' : ''} onClick={() => set({ damageEnabled: true })}>On — crashes damage the car</button>
+        <button className={!s.damageEnabled ? 'sel' : ''} onClick={() => { playerRef.damage = 0; set({ damageEnabled: false, damage: 0 }); }}>Off — no damage</button>
+      </div>
+      <p className="note" style={{ marginTop: -6 }}>When damage is on, hard crashes bend the car (smoke, power loss, steering shake). Park at a fuel pump (blue F on the minimap) to refuel <i>and</i> repair.</p>
       <label className="row">Sound volume <b>{Math.round(s.volume * 100)}%</b></label>
       <input type="range" min={0} max={1} step={0.05} value={s.volume}
         onChange={(e) => { const v = Number(e.target.value); set({ volume: v }); sound.setVolume(v); }} />
@@ -102,7 +108,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             </div>
             <div className="card disabled"><b>Gulshan / Banani</b> — planned (Phase 2)</div>
             <div className="card disabled"><b>Mirpur</b> — planned (Phase 2)</div>
-            <p className="note">Exact OSM geometry is produced by <span className="kbd">npm run extract:uttara</span> (Overpass API). The bundled map is an offline fallback of the same sector topology until extraction is run on a connected machine.</p>
+            <p className="note">Roads are laid out exactly as in the supplied <b>road_network.png</b> — the image was digitized into vector roads (<span className="kbd">scripts/digitize-road-network.py</span>): sector grids, Jashimuddin Avenue and the Sonargaon Janapath curve included. You can later replace it with exact OpenStreetMap geometry via <span className="kbd">npm run extract:uttara</span> on a machine with Overpass access.</p>
             <button className="btn small" onClick={() => setTab('main')}>← Back</button>
             <button className="btn small primary" onClick={start}>▶ Start Driving</button>
           </>
@@ -122,7 +128,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             <h2 className="sec">Credits</h2>
             <p className="note" style={{ fontSize: 13.5 }}>
               <b>Dhaka City Driving Simulator</b> — built with React 19, TypeScript, Three.js (React Three Fiber) and Rapier physics.<br /><br />
-              Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the <b>ODbL 1.0</b> licence. Road names, connectivity, one-way flags and building footprints are preserved from OSM when extracted with <span className="kbd">scripts/extract-uttara.mjs</span>.<br /><br />
+              Road layout digitized from the supplied <b>road_network.png</b> (Uttara road network) with <span className="kbd">scripts/digitize-road-network.py</span>. Exact OpenStreetMap geometry can be regenerated any time with <span className="kbd">scripts/extract-uttara.mjs</span> (© OpenStreetMap contributors, ODbL 1.0).<br /><br />
               Traffic includes cars, buses, CNG auto-rickshaws, cycle rickshaws and motorcycles. Traffic lights cycle NS/EW every 30 seconds.
             </p>
             <button className="btn small" onClick={() => setTab('main')}>← Back</button>

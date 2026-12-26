@@ -16,3 +16,6 @@ export function localToLatLon(x: number, z: number) {
   };
 }
 export const keyOf = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
+
+/** Player spawn on Jashimuddin Avenue corridor (digitized from road_network.png, pixel 744,950). */
+export const SPAWN = { x: -444.9, z: 86.4, heading: Math.PI };

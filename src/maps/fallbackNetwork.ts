@@ -1,5 +1,5 @@
 import type { UttaraNetwork, MapEdge, Building } from './types';
-import { keyOf } from '../utils/geo';
+import { keyOf, SPAWN } from '../utils/geo';
 
 export function mulberry32(seed: number) {
   return function () {
@@ -34,7 +34,7 @@ export function placeBuildings(net: UttaraNetwork, target = 340): Building[] {
     const w = 16 + rnd() * 20, d = 16 + rnd() * 20;
     const centreBoost = 1 + Math.max(0, 1 - Math.abs(z + 180) / 600) * 0.9 + Math.max(0, 1 - Math.abs(x) / 800) * 0.4;
     const h = (9 + rnd() * 30) * centreBoost;
-    if (Math.hypot(x, z - 46) < 34) continue; // keep spawn clear
+    if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 34) continue; // keep spawn clear
     if (distToRoads(x, z, net.edges) < Math.max(w, d) / 2 + 9) continue;
     if (out.some((b) => Math.abs(b.x - x) < (b.w + w) / 2 + 6 && Math.abs(b.z - z) < (b.d + d) / 2 + 6)) continue;
     out.push({ x, z, w, d, h, color: PALETTE[Math.floor(rnd() * PALETTE.length)] });

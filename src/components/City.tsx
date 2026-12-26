@@ -53,6 +53,14 @@ export default function City({ network }: { network: UttaraNetwork }) {
     const treePts: { x: number; z: number; s: number }[] = [];
     const lampPts: { x: number; z: number }[] = [];
     const dashPts: { x: number; z: number; ry: number }[] = [];
+    // widest road meeting at each node -> half-width defines the junction box we keep clear
+    const nodeHalf = new Map<string, number>();
+    for (const e of network.edges) {
+      const hw = e.width / 2;
+      nodeHalf.set(e.a, Math.max(nodeHalf.get(e.a) ?? 0, hw));
+      nodeHalf.set(e.b, Math.max(nodeHalf.get(e.b) ?? 0, hw));
+    }
+    const junctionInset = (nodeId: string, fallback: number) => (nodeHalf.get(nodeId) ?? fallback / 2) + 1.6;
     for (const e of network.edges) {
       const dx = e.bx - e.ax, dz = e.bz - e.az;
       const len = Math.hypot(dx, dz); if (len < 1) continue;
@@ -67,9 +75,13 @@ export default function City({ network }: { network: UttaraNetwork }) {
         const t = d / len, side = Math.floor(d / 46) % 2 === 0 ? 1 : -1;
         lampPts.push({ x: e.ax + dx * t + rx * (e.width / 2 + 1.7) * side, z: e.az + dz * t + rz * (e.width / 2 + 1.7) * side });
       }
-      if (e.avenue) for (let d = 5; d < len - 4; d += 9) {
-        const t = d / len;
-        dashPts.push({ x: e.ax + dx * t, z: e.az + dz * t, ry: Math.atan2(dx, dz) });
+      if (e.avenue) {
+        const inA = junctionInset(e.a, e.width), inB = junctionInset(e.b, e.width);
+        for (let d = 5; d < len - 4; d += 9) {
+          if (d < inA + 3 || len - d < inB + 3) continue; // keep dashes out of junctions (no white bars)
+          const t = d / len;
+          dashPts.push({ x: e.ax + dx * t, z: e.az + dz * t, ry: Math.atan2(dx, dz) });
+        }
       }
     }
     // traffic-signal heads: two per signalized junction (NS-facing and EW-facing)
@@ -79,7 +91,7 @@ export default function City({ network }: { network: UttaraNetwork }) {
       signals.push({ x: n.x + 9, z: n.z - 9, axis: 'NS' });
       signals.push({ x: n.x - 9, z: n.z + 9, axis: 'EW' });
     });
-    return { flat, treePts, lampPts, dashPts, signals };
+    return { flat, treePts, lampPts, dashPts, signals, junctionInset };
   }, [network]);
 
   const facade = useMemo(() => facadeTexture(), []);
@@ -89,11 +101,20 @@ export default function City({ network }: { network: UttaraNetwork }) {
       const dx = e.bx - e.ax, dz = e.bz - e.az;
       const len = Math.hypot(dx, dz); const ry = Math.atan2(dx, dz);
       const mx = (e.ax + e.bx) / 2, mz = (e.az + e.bz) / 2;
-      setInst(roadRef.current, i, mx, 0.04, mz, ry, e.width, 1, len + e.width * 0.7);
+      setInst(roadRef.current, i, mx, 0.04 + (i % 7) * 0.0016, mz, ry, e.width, 1, len + e.width * 0.7);
       const ux = dx / (len || 1), uz = dz / (len || 1), rx = -uz, rz = ux;
       const wo = e.width / 2 + 1.15;
-      setInst(walkRef.current, i * 2, mx + rx * wo, 0.09, mz + rz * wo, ry, 2.3, 0.14, len);
-      setInst(walkRef.current, i * 2 + 1, mx - rx * wo, 0.09, mz - rz * wo, ry, 2.3, 0.14, len);
+      // sidewalks stop at the junction box so they never cut across the crossing road
+      const inA = data.junctionInset(e.a, e.width), inB = data.junctionInset(e.b, e.width);
+      const walkLen = len - inA - inB;
+      if (walkLen > 3) {
+        const wcx = e.ax + ux * (inA + walkLen / 2), wcz = e.az + uz * (inA + walkLen / 2);
+        setInst(walkRef.current, i * 2, wcx + rx * wo, 0.085 + (i % 3) * 0.008, wcz + rz * wo, ry, 2.3, 0.14, walkLen);
+        setInst(walkRef.current, i * 2 + 1, wcx - rx * wo, 0.089 + (i % 2) * 0.008, wcz - rz * wo, ry, 2.3, 0.14, walkLen);
+      } else {
+        setInst(walkRef.current, i * 2, mx, -5, mz, 0, 0.001, 0.001, 0.001);
+        setInst(walkRef.current, i * 2 + 1, mx, -5, mz, 0, 0.001, 0.001, 0.001);
+      }
     });
     if (roadRef.current) roadRef.current.instanceMatrix.needsUpdate = true;
     if (walkRef.current) walkRef.current.instanceMatrix.needsUpdate = true;
@@ -103,11 +124,12 @@ export default function City({ network }: { network: UttaraNetwork }) {
 
     const col = new THREE.Color();
     network.buildings.forEach((b, i) => {
-      setInst(bldRef.current, i, b.x, 0, b.z, 0, b.w, b.h, b.d);
+      const ry = b.ry ?? 0;
+      setInst(bldRef.current, i, b.x, b.h / 2, b.z, ry, b.w, b.h, b.d);
       col.set(b.color).lerp(new THREE.Color('#ffffff'), 0.45);
       bldRef.current?.setColorAt(i, col);
-      setInst(roofRef.current, i, b.x, b.h + 0.15, b.z, 0, b.w + 0.4, 0.3, b.d + 0.4);
-      setInst(awnRef.current, i, b.x, 2.6, b.z + b.d / 2 + 1.1, 0, b.w * 0.82, 0.12, 2.2);
+      setInst(roofRef.current, i, b.x, b.h + 0.15, b.z, ry, b.w + 0.4, 0.3, b.d + 0.4);
+      setInst(awnRef.current, i, b.x + Math.sin(ry) * (b.d / 2 + 1.1), 2.6, b.z + Math.cos(ry) * (b.d / 2 + 1.1), ry, b.w * 0.82, 0.12, 2.2);
       col.set(['#c23b2a', '#1e7a34', '#2255a4', '#d8b93a', '#7a2a6d'][i % 5]);
       awnRef.current?.setColorAt(i, col);
     });
@@ -237,13 +259,13 @@ export default function City({ network }: { network: UttaraNetwork }) {
       ))}
 
       {/* landmarks: small mosque with minaret near Sector 13 + water tower */}
-      <group position={[520, 0, -330]}>
+      <group position={[260, 0, 300]}>
         <mesh position={[0, 5, 0]} castShadow><boxGeometry args={[22, 10, 16]} /><meshStandardMaterial color="#dfe6da" roughness={0.8} /></mesh>
         <mesh position={[0, 11.5, 0]}><sphereGeometry args={[7, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2]} /><meshStandardMaterial color="#1e7a34" roughness={0.5} /></mesh>
         <mesh position={[14, 11, 0]} castShadow><cylinderGeometry args={[1.1, 1.5, 22, 10]} /><meshStandardMaterial color="#dfe6da" /></mesh>
         <mesh position={[14, 23, 0]}><coneGeometry args={[2, 4, 10]} /><meshStandardMaterial color="#1e7a34" /></mesh>
       </group>
-      <group position={[-560, 0, 330]}>
+      <group position={[-1600, 0, -1200]}>
         <mesh position={[0, 12, 0]} castShadow><cylinderGeometry args={[0.9, 1.2, 24, 8]} /><meshStandardMaterial color="#8b9299" metalness={0.5} /></mesh>
         <mesh position={[0, 27, 0]} castShadow><cylinderGeometry args={[6, 6, 6, 14]} /><meshStandardMaterial color="#a7b0b4" metalness={0.4} roughness={0.6} /></mesh>
       </group>
