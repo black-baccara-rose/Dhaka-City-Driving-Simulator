@@ -8,7 +8,7 @@ import { sound } from '../systems/sound';
 import { useGameStore } from '../stores/useGameStore';
 import { SPAWN as SPAWN_POS } from '../utils/geo';
 import { createSedanGeometries, Sedan, DetailedWheel, makeClusterTexture, makeTouchscreenTexture, makeLogoTexture } from './carModel';
-import { getFuelStations } from '../components/fuelStations';
+import { getFuelStations } from '../components/fuelStationData';
 
 const SPAWN = new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z);
 const MAX_SPEED = 33.4, MAX_REVERSE = 11, WHEELBASE = 2.7; // 33.4 m/s = 120 km/h top speed

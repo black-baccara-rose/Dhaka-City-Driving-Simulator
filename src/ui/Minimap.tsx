@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UttaraNetwork } from '../maps/types';
 import { playerRef, trafficDots } from '../systems/playerRef';
 import { useGameStore } from '../stores/useGameStore';
-import { getFuelStations } from '../components/fuelStations';
+import { getFuelStations } from '../components/fuelStationData';
 
 export default function Minimap({ network }: { network: UttaraNetwork }) {
   const ref = useRef<HTMLCanvasElement>(null);
