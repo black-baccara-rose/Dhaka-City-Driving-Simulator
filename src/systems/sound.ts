@@ -43,13 +43,25 @@ class SoundEngine {
     if (this.engineGain && this.ctx) this.engineGain.gain.setValueAtTime(this.muted ? 0 : v * 0.10, this.ctx.currentTime);
     if (this.ambGain && this.ctx) this.ambGain.gain.setValueAtTime(this.muted ? 0 : v * 0.03, this.ctx.currentTime);
   }
-  update(rpmNorm: number, load: number) {
+  update(rpmNorm: number, load: number, engineOn = true) {
     if (!this.ctx || !this.engineOsc || !this.engineFilter || !this.engineGain) return;
     const t = this.ctx.currentTime;
-    const f = 50 + rpmNorm * 140;
+    const f = engineOn ? 50 + rpmNorm * 140 : 32;
     this.engineOsc.frequency.setTargetAtTime(f, t, 0.06);
-    this.engineFilter.frequency.setTargetAtTime(320 + rpmNorm * 900 + load * 300, t, 0.08);
-    this.engineGain.gain.setTargetAtTime(this.muted ? 0 : this.volume * (0.045 + rpmNorm * 0.05 + load * 0.05), t, 0.1);
+    this.engineFilter.frequency.setTargetAtTime(engineOn ? 320 + rpmNorm * 900 + load * 300 : 120, t, 0.08);
+    this.engineGain.gain.setTargetAtTime(this.muted || !engineOn ? 0 : this.volume * (0.045 + rpmNorm * 0.05 + load * 0.05), t, 0.08);
+  }
+  /** Fuel-starved engine dying: pitch collapses over half a second. */
+  engineStall() {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx; const t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(95, t);
+    o.frequency.exponentialRampToValueAtTime(26, t + 0.55);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(this.volume * 0.14, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+    o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + 0.65);
   }
   /** Short gearbox clunk/blip played on every shift (intensity 1 = upshift, 0.5 = auto downshift). */
   shift(intensity = 1) {

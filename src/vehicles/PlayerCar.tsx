@@ -28,6 +28,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const steeringWheelRef = useRef<THREE.Group>(null!);
   const fpsAcc = useRef({ frames: 0, time: 0 });
   const crashCooldown = useRef(0);
+  const wasEngineOn = useRef(true);
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
   const geometries = useMemo(() => createSedanGeometries(), []);
@@ -90,6 +91,8 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     // --- longitudinal dynamics (4-speed gearbox) ---
     const engineOn = p.fuel > 0;
+    if (wasEngineOn.current && !engineOn && playing && !p.towed) sound.engineStall(); // tank dry -> engine dies
+    wasEngineOn.current = engineOn;
     // automatic gearbox: up-shift near the redline, down-shift as speed falls
     if (store.transmission === 'auto' && !p.towed) {
       if (p.gear < 4 && p.speed > GEAR_MAX[p.gear - 1] * 0.93) { p.gear++; sound.shift(1); }
@@ -270,9 +273,9 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     }
 
     // --- engine revs follow the gearbox: rises through each gear, drops on a shift ---
-    const rpmTarget = Math.min(1, rpmRaw + (accelIn && Math.abs(p.speed) < 0.6 ? 0.18 : 0));
-    p.rpm += (rpmTarget - p.rpm) * Math.min(1, dt * 7);
-    p.rpm = THREE.MathUtils.clamp(p.rpm, 0.07, 1);
+    const rpmTarget = engineOn ? Math.min(1, rpmRaw + (accelIn && Math.abs(p.speed) < 0.6 ? 0.18 : 0)) : 0; // dead engine: revs fall to zero
+    p.rpm += (rpmTarget - p.rpm) * Math.min(1, dt * (engineOn ? 7 : 3.5));
+    p.rpm = THREE.MathUtils.clamp(p.rpm, engineOn ? 0.07 : 0, 1);
     if (playing && !p.towed) {
       p.distanceM += Math.abs(p.speed) * dt;
       p.topSpeedKmh = Math.max(p.topSpeedKmh, Math.abs(p.speed) * 3.6);
@@ -280,7 +283,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     // --- audio / HUD sync (throttled store writes) ---
     if (playing) {
-      sound.update(p.rpm, p.throttle);
+      sound.update(p.rpm, p.throttle, engineOn);
     }
     p.frameCount++;
     fpsAcc.current.frames++; fpsAcc.current.time += rawDt;

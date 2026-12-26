@@ -26,6 +26,7 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
   const damageEnabled = useGameStore((s) => s.damageEnabled);
   const refuelling = useGameStore((s) => s.refuelling);
   const towed = useGameStore((s) => s.towed);
+  const towEta = useGameStore((s) => s.towEta);
   const fps = useGameStore((s) => s.fps);
   const cam = useGameStore((s) => s.cameraMode);
   const odo = useGameStore((s) => s.odometerKm);
@@ -88,7 +89,7 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
         </div>
         <div className="rpmlabel">RPM {rpm}%{shiftNow ? ' — SHIFT UP! ⬆' : ''}</div>
         <div className="fuelbar"><div style={{ width: `${fuel}%` }} /></div>
-        <div className="fuellabel">{towed ? '🚛 TOWING TO NEAREST FUEL PUMP…' : refuelling ? '⛽ REFUELLING + REPAIRING…' : <>⛽ FUEL {fuel}%{fuel === 0 ? ' — EMPTY! tow truck coming…' : ''}</>}</div>
+        <div className="fuellabel" style={fuel === 0 && !towed ? { color: '#ff9d5c' } : undefined}>{towed ? '🚛 TOWING TO NEAREST FUEL PUMP…' : refuelling ? '⛽ REFUELLING + REPAIRING…' : fuel === 0 ? <>⛔ ENGINE OFF — FUEL EMPTY! 🚛 Tow truck arriving in ~{towEta > 0 ? `${towEta}s` : 'a few moments'}…</> : <>⛽ FUEL {fuel}%</>}</div>
         {damageEnabled && (
           <>
             <div className="fuelbar" title="Car damage">

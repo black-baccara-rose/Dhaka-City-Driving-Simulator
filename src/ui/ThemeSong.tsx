@@ -7,45 +7,48 @@ export const THEME_URL = `https://youtu.be/${THEME_VIDEO_ID}`;
 const EMBED_SRC = `https://www.youtube.com/embed/${THEME_VIDEO_ID}?autoplay=1&controls=0&loop=1&playlist=${THEME_VIDEO_ID}&rel=0&playsinline=1`;
 
 /**
- * Plays the theme song in the main menu only.
- * Browsers block audible autoplay, so playback starts on the first click/key
- * press anywhere in the menu (a user gesture), or via the Play button.
- * Removing the iframe (pause / leaving the menu) stops the audio.
+ * Theme song in the main menu — AUTOMATIC: the player loads and starts as soon
+ * as the menu appears (if Music is ON in Settings). The only control here is
+ * the Music On/Off toggle. Browsers can block *audible* autoplay before any
+ * interaction, so on the first click/keypress anywhere in the menu the player
+ * is restarted once — after that user gesture the song plays with sound.
+ * Leaving the menu (Start Driving) unmounts the player and stops the song.
  */
 export default function ThemeSong() {
   const enabled = useGameStore((s) => s.themeSong);
   const set = useGameStore((s) => s.set);
-  const [playing, setPlaying] = useState(false);
+  const [kick, setKick] = useState(0); // bumped on first interaction to re-request audible autoplay
 
-  // First interaction with the menu starts the song (if enabled in Settings).
   useEffect(() => {
     if (!enabled) return;
-    const start = () => setPlaying(true);
-    window.addEventListener('pointerdown', start, { once: true });
-    window.addEventListener('keydown', start, { once: true });
+    const go = () => setKick(1);
+    window.addEventListener('pointerdown', go, { once: true });
+    window.addEventListener('keydown', go, { once: true });
     return () => {
-      window.removeEventListener('pointerdown', start);
-      window.removeEventListener('keydown', start);
+      window.removeEventListener('pointerdown', go);
+      window.removeEventListener('keydown', go);
     };
   }, [enabled]);
-
-  useEffect(() => { if (!enabled) setPlaying(false); }, [enabled]);
 
   return (
     <div className="theme-widget">
       <div className="theme-head">
-        <span>🎵 Main Menu Theme Song</span>
-        <span className="theme-status">{!enabled ? 'off — enable in Settings' : playing ? '♪ now playing' : 'tap anywhere or press Play ♪'}</span>
+        <span>🎵 Theme Song</span>
+        <span className="theme-status">
+          {!enabled ? 'music off' : kick ? '♪ playing automatically' : '♪ starts automatically — tap once if silent'}
+        </span>
       </div>
       <div className="theme-btns">
-        <button className="btn small primary" onClick={() => setPlaying((p) => !p)} disabled={!enabled}>
-          {playing ? '⏸ Pause Song' : '▶ Play Song'}
+        <button
+          className={`btn small ${enabled ? 'primary' : ''}`}
+          onClick={() => { if (!enabled) setKick(1); set({ themeSong: !enabled }); }}
+        >
+          🎵 Music: {enabled ? 'ON' : 'OFF'}
         </button>
-        <button className="btn small" onClick={() => set({ themeSong: !enabled })}>{enabled ? 'Music: On' : 'Music: Off'}</button>
-        <a className="btn small ghost" href={THEME_URL} target="_blank" rel="noreferrer">↗ YouTube</a>
       </div>
-      {playing && enabled && (
+      {enabled && (
         <iframe
+          key={kick}
           className="theme-frame"
           src={EMBED_SRC}
           title="Dhaka City Driving Simulator — main menu theme song"
