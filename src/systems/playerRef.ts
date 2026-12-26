@@ -12,6 +12,7 @@ export const playerRef = {
   fuel: 100,
   damage: 0, // 0..100
   refuelling: false,
+  towed: false, // true while the tow truck is moving the car
   fps: 60,
   frameCount: 0,
 };

@@ -5,6 +5,7 @@ import { Physics, RigidBody } from '@react-three/rapier';
 import type { UttaraNetwork } from '../maps/types';
 import City from './City';
 import FuelStations from './FuelStations';
+import TowService from './TowService';
 import PlayerCar from '../vehicles/PlayerCar';
 import Traffic from '../traffic/Traffic';
 import { useGameStore } from '../stores/useGameStore';
@@ -97,6 +98,7 @@ export default function Scene({ network }: { network: UttaraNetwork }) {
           <City network={network} />
           <Traffic key={trafficCount} network={network} count={trafficCount} />
           <PlayerCar network={network} />
+          <TowService network={network} />
           <Cones />
           <FuelStations network={network} />
           <MenuCamera />

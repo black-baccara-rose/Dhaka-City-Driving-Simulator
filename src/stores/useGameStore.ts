@@ -21,6 +21,7 @@ interface GameState {
   damageEnabled: boolean;
   damage: number; // 0..100
   refuelling: boolean;
+  towed: boolean;
   fps: number;
   mapName: string;
   set: (p: Partial<GameState>) => void;
@@ -43,6 +44,7 @@ export const useGameStore = create<GameState>((set) => ({
   damageEnabled: true,
   damage: 0,
   refuelling: false,
+  towed: false,
   fps: 60,
   mapName: 'Uttara, Dhaka (OSM pipeline)',
   set: (p) => set(p),

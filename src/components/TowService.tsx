@@ -1,0 +1,379 @@
+import { useMemo, useRef } from 'react';
+import * as THREE from 'three';
+import { useFrame } from '@react-three/fiber';
+import type { UttaraNetwork } from '../maps/types';
+import { playerRef } from '../systems/playerRef';
+import { SPAWN } from '../utils/geo';
+import { getFuelStations, type FuelStation } from './fuelStations';
+import { SimpleWheel } from '../vehicles/carModel';
+import { useGameStore } from '../stores/useGameStore';
+
+type Phase = 'idle' | 'respond' | 'approach' | 'hitch' | 'tow' | 'dropoff' | 'leave';
+
+function nearestNode(net: UttaraNetwork, x: number, z: number): string {
+  let best = '', bd = Infinity;
+  net.nodes.forEach((n) => {
+    const d = (n.x - x) * (n.x - x) + (n.z - z) * (n.z - z);
+    if (d < bd) { bd = d; best = n.id; }
+  });
+  return best;
+}
+
+function findPath(net: UttaraNetwork, from: string, to: string): string[] {
+  if (from === to) return [from];
+  const prev = new Map<string, string | null>();
+  prev.set(from, null);
+  const q = [from];
+  let head = 0;
+  while (head < q.length) {
+    const u = q[head++];
+    if (u === to) break;
+    for (const v of net.adjacency.get(u) ?? []) {
+      if (!prev.has(v)) { prev.set(v, u); q.push(v); }
+    }
+  }
+  if (!prev.has(to)) return [to];
+  const path: string[] = [];
+  let cur: string | null = to;
+  while (cur) { path.push(cur); cur = prev.get(cur) ?? null; }
+  path.reverse();
+  return path;
+}
+
+const wrapAngle = (a: number) => {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+};
+const angleLerp = (a: number, b: number, t: number) => a + wrapAngle(b - a) * t;
+
+function towSignTexture() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, 512, 128);
+  g.textAlign = 'center';
+  g.fillStyle = '#ffffff';
+  g.font = 'bold 52px Arial, sans-serif';
+  g.fillText('TOW SERVICE', 256, 58);
+  g.fillStyle = '#ffe082';
+  g.font = 'bold 30px Arial, sans-serif';
+  g.fillText('24/7  •  DHAKA', 256, 102);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export default function TowService({ network }: { network: UttaraNetwork }) {
+  const group = useRef<THREE.Group>(null!);
+  const beaconMat = useRef<THREE.MeshStandardMaterial>(null!);
+  const stations = useMemo(() => getFuelStations(network), [network]);
+  const signTex = useMemo(() => towSignTexture(), []);
+  const S = useRef({
+    phase: 'idle' as Phase,
+    heading: 0,
+    speed: 0,
+    path: [] as string[],
+    wi: 0,
+    approachIdx: 0,
+    station: null as FuelStation | null,
+    timer: 0,
+    stranded: 0,
+    inited: false,
+    from: { x: 0, z: 0, h: 0 },
+    to: { x: 0, z: 0, h: 0 },
+  });
+
+  useFrame((state, rawDt) => {
+    const g = group.current;
+    if (!g) return;
+    const s = S.current;
+    const p = playerRef;
+    const store = useGameStore.getState();
+
+    const parkAtStation = (st: FuelStation) => {
+      // park on the road beside the station forecourt
+      const rx = -Math.cos(st.ry), rz = Math.sin(st.ry); // road right vector
+      g.position.set(st.x - rx * st.side * 15, 0, st.z - rz * st.side * 15);
+      s.heading = st.ry;
+      s.speed = 0;
+      s.path = [];
+      g.visible = true;
+    };
+
+    if (!s.inited) {
+      s.inited = true;
+      let best: FuelStation | null = null, bd = Infinity;
+      for (const st of stations) {
+        const d = Math.hypot(st.x - SPAWN.x, st.z - SPAWN.z);
+        if (d < bd) { bd = d; best = st; }
+      }
+      if (best) parkAtStation(best);
+      else g.visible = false;
+    }
+    g.rotation.y = s.heading;
+
+    if (store.screen !== 'playing') return;
+    const dt = Math.min(rawDt, 0.05);
+    const time = state.clock.elapsedTime;
+
+    // beacon flashing while working
+    if (beaconMat.current) {
+      const working = s.phase === 'respond' || s.phase === 'approach' || s.phase === 'hitch' || s.phase === 'tow';
+      beaconMat.current.emissiveIntensity = working ? (Math.sin(time * 11) > 0 ? 3.2 : 0.15) : 0.35;
+    }
+
+    // player pressed R (fuel restored) mid-job -> abort
+    if (s.phase !== 'idle' && s.phase !== 'leave' && s.phase !== 'dropoff' && p.fuel > 0.5) {
+      s.phase = 'idle';
+      p.towed = false;
+      let best: FuelStation | null = null, bd = Infinity;
+      for (const st of stations) {
+        const d = Math.hypot(st.x - SPAWN.x, st.z - SPAWN.z);
+        if (d < bd) { bd = d; best = st; }
+      }
+      if (best) parkAtStation(best);
+      return;
+    }
+
+    const driveTo = (tx: number, tz: number, cruise: number): number => {
+      const dx = tx - g.position.x, dz = tz - g.position.z;
+      const dist = Math.hypot(dx, dz);
+      const desired = Math.atan2(dx, dz);
+      const diff = wrapAngle(desired - s.heading);
+      const turn = 2.0 * dt;
+      s.heading += THREE.MathUtils.clamp(diff, -turn, turn);
+      let ts = cruise * (Math.abs(diff) > 1 ? 0.3 : Math.abs(diff) > 0.45 ? 0.6 : 1);
+      if (dist < 16) ts = Math.min(ts, Math.max(0, dist * 0.5));
+      s.speed += THREE.MathUtils.clamp(ts - s.speed, -10 * dt, 5.5 * dt);
+      g.position.x += Math.sin(s.heading) * s.speed * dt;
+      g.position.z += Math.cos(s.heading) * s.speed * dt;
+      return dist;
+    };
+
+    const followPath = (cruise: number): boolean => {
+      const path = s.path;
+      if (!path.length) return true;
+      while (s.wi < path.length - 1) {
+        const n = network.nodes.get(path[s.wi])!;
+        if (Math.hypot(n.x - g.position.x, n.z - g.position.z) < 8) s.wi++;
+        else break;
+      }
+      const target = network.nodes.get(path[s.wi]);
+      if (!target) return true;
+      const d = driveTo(target.x, target.z, cruise);
+      return s.wi >= path.length - 1 && d < 3.5;
+    };
+
+    switch (s.phase) {
+      case 'idle': {
+        if (p.fuel <= 0 && Math.abs(p.speed) < 0.3 && !p.towed && stations.length) {
+          s.stranded += dt;
+          if (s.stranded > 1.0) {
+            let best: FuelStation = stations[0], bd = Infinity;
+            for (const st of stations) {
+              const d = Math.hypot(st.x - p.pos.x, st.z - p.pos.z);
+              if (d < bd) { bd = d; best = st; }
+            }
+            s.station = best;
+            const fromN = nearestNode(network, g.position.x, g.position.z);
+            const toN = nearestNode(network, p.pos.x, p.pos.z);
+            s.path = findPath(network, fromN, toN);
+            s.wi = Math.min(1, s.path.length - 1);
+            s.phase = 'respond';
+            s.stranded = 0;
+          }
+        } else s.stranded = 0;
+        break;
+      }
+      case 'respond': {
+        if (followPath(11)) { s.phase = 'approach'; s.approachIdx = 0; }
+        break;
+      }
+      case 'approach': {
+        const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+        const lx = Math.cos(p.heading), lz = -Math.sin(p.heading); // left vector
+        const wps: [number, number][] = [
+          [p.pos.x + lx * 7 + fx * 14, p.pos.z + lz * 7 + fz * 14],
+          [p.pos.x + lx * 6.5 - fx * 4, p.pos.z + lz * 6.5 - fz * 4],
+          [p.pos.x + lx * 6.5 + fx * 10, p.pos.z + lz * 6.5 + fz * 10],
+          [p.pos.x + fx * 7.4, p.pos.z + fz * 7.4],
+        ];
+        const [tx, tz] = wps[Math.min(s.approachIdx, wps.length - 1)];
+        const d = driveTo(tx, tz, 6);
+        if (d < 3.2 && s.approachIdx < wps.length - 1) s.approachIdx++;
+        else if (s.approachIdx >= wps.length - 1 && d < 1.8) { s.phase = 'hitch'; s.timer = 0; s.speed = 0; }
+        break;
+      }
+      case 'hitch': {
+        s.timer += dt;
+        s.heading = angleLerp(s.heading, p.heading, Math.min(1, dt * 2.2));
+        s.speed = 0;
+        if (s.timer > 1.6 && !s.station) { s.phase = 'idle'; break; }
+        if (s.timer > 1.6) {
+          const st = s.station!;
+          const fromN = nearestNode(network, g.position.x, g.position.z);
+          const toN = nearestNode(network, st.x, st.z);
+          s.path = findPath(network, fromN, toN);
+          s.wi = Math.min(1, s.path.length - 1);
+          p.towed = true;
+          s.phase = 'tow';
+        }
+        break;
+      }
+      case 'tow': {
+        followPath(8.5);
+        // rigid tow-bar follow: car centre sits 7.25 m behind the truck centre
+        const fx = Math.sin(s.heading), fz = Math.cos(s.heading);
+        p.pos.set(g.position.x - fx * 7.25, 0, g.position.z - fz * 7.25);
+        p.heading = angleLerp(p.heading, s.heading, Math.min(1, dt * 3.5));
+        p.speed = s.speed;
+        const last = network.nodes.get(s.path[s.path.length - 1]);
+        if (last && Math.hypot(last.x - g.position.x, last.z - g.position.z) < 4) {
+          const st = s.station!;
+          const rx = -Math.cos(st.ry), rz = Math.sin(st.ry);
+          s.from = { x: p.pos.x, z: p.pos.z, h: p.heading };
+          s.to = { x: st.x - rx * st.side * 4, z: st.z - rz * st.side * 4, h: st.ry };
+          s.timer = 0;
+          s.phase = 'dropoff';
+          s.speed = 0;
+        }
+        break;
+      }
+      case 'dropoff': {
+        s.timer += dt;
+        const raw = Math.min(1, s.timer / 2.6);
+        const k = raw * raw * (3 - 2 * raw); // smoothstep
+        p.pos.set(s.from.x + (s.to.x - s.from.x) * k, 0, s.from.z + (s.to.z - s.from.z) * k);
+        p.heading = angleLerp(s.from.h, s.to.h, k);
+        p.speed = 0;
+        if (raw >= 1) {
+          p.towed = false;
+          // head away, then return to depot parking near spawn's station
+          const farX = g.position.x + Math.sin(s.heading) * 650;
+          const farZ = g.position.z + Math.cos(s.heading) * 650;
+          const fromN = nearestNode(network, g.position.x, g.position.z);
+          const toN = nearestNode(network, farX, farZ);
+          s.path = findPath(network, fromN, toN);
+          s.wi = Math.min(1, s.path.length - 1);
+          s.phase = 'leave';
+        }
+        break;
+      }
+      case 'leave': {
+        const done = followPath(12);
+        const dPlayer = Math.hypot(g.position.x - p.pos.x, g.position.z - p.pos.z);
+        if (done || dPlayer > 550) {
+          s.phase = 'idle';
+          let best: FuelStation | null = null, bd = Infinity;
+          for (const st of stations) {
+            const d = Math.hypot(st.x - SPAWN.x, st.z - SPAWN.z);
+            if (d < bd) { bd = d; best = st; }
+          }
+          if (best) parkAtStation(best);
+        }
+        break;
+      }
+    }
+    g.rotation.y = s.heading;
+  });
+
+  return (
+    <group ref={group} visible={false}>
+      {/* chassis */}
+      <mesh position={[0, 0.72, -0.1]} castShadow>
+        <boxGeometry args={[2.28, 0.42, 7.6]} />
+        <meshStandardMaterial color="#24262a" roughness={0.7} />
+      </mesh>
+      {/* cab */}
+      <mesh position={[0, 1.85, 2.5]} castShadow>
+        <boxGeometry args={[2.34, 1.9, 2.1]} />
+        <meshStandardMaterial color="#e8a317" roughness={0.45} metalness={0.25} />
+      </mesh>
+      <mesh position={[0, 2.18, 3.58]} rotation={[-0.18, 0, 0]}>
+        <boxGeometry args={[2.1, 0.85, 0.08]} />
+        <meshStandardMaterial color="#10161f" metalness={0.5} roughness={0.15} />
+      </mesh>
+      {[-1, 1].map((sd) => (
+        <mesh key={sd} position={[sd * 1.18, 2.2, 2.6]}>
+          <boxGeometry args={[0.04, 0.6, 1.3]} />
+          <meshStandardMaterial color="#10161f" metalness={0.4} roughness={0.2} />
+        </mesh>
+      ))}
+      {/* front: grille, headlights, bumper, plate */}
+      <mesh position={[0, 1.02, 3.57]}><boxGeometry args={[1.5, 0.5, 0.06]} /><meshStandardMaterial color="#1a1c1f" roughness={0.5} /></mesh>
+      {[-0.85, 0.85].map((x) => (
+        <mesh key={x} position={[x, 1.22, 3.58]}><boxGeometry args={[0.44, 0.19, 0.06]} /><meshStandardMaterial color="#fff6cf" emissive="#ffe9a3" emissiveIntensity={1.4} /></mesh>
+      ))}
+      <mesh position={[0, 0.52, 3.62]}><boxGeometry args={[2.36, 0.3, 0.12]} /><meshStandardMaterial color="#23262b" roughness={0.6} /></mesh>
+      <mesh position={[0, 0.78, 3.6]}><boxGeometry args={[0.5, 0.14, 0.02]} /><meshStandardMaterial color="#eef1f3" /></mesh>
+      {/* roof beacon bar (flashes while working) */}
+      <mesh position={[0, 2.88, 2.7]}>
+        <boxGeometry args={[1.7, 0.14, 0.34]} />
+        <meshStandardMaterial color="#23262b" roughness={0.6} />
+      </mesh>
+      <mesh position={[0, 3.0, 2.7]}>
+        <boxGeometry args={[1.55, 0.16, 0.3]} />
+        <meshStandardMaterial ref={beaconMat} color="#8a4b00" emissive="#ff9a1f" emissiveIntensity={0.35} />
+      </mesh>
+      {/* door signs */}
+      {[-1, 1].map((sd) => (
+        <mesh key={sd} position={[sd * 1.19, 1.5, 2.55]} rotation={[0, sd > 0 ? Math.PI / 2 : -Math.PI / 2, 0]}>
+          <planeGeometry args={[1.5, 0.38]} />
+          <meshBasicMaterial map={signTex} transparent />
+        </mesh>
+      ))}
+      {/* mirrors + exhaust stack */}
+      {[-1, 1].map((sd) => (
+        <group key={sd}>
+          <mesh position={[sd * 1.34, 2.3, 3.45]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.025, 0.025, 0.3, 8]} />
+            <meshStandardMaterial color="#22252a" />
+          </mesh>
+          <mesh position={[sd * 1.5, 2.22, 3.45]}>
+            <boxGeometry args={[0.08, 0.4, 0.22]} />
+            <meshStandardMaterial color="#14161a" roughness={0.4} />
+          </mesh>
+        </group>
+      ))}
+      <mesh position={[1.08, 2.0, 1.32]}>
+        <cylinderGeometry args={[0.06, 0.06, 2.2, 10]} />
+        <meshStandardMaterial color="#c7ccd2" metalness={0.85} roughness={0.3} />
+      </mesh>
+      {/* fuel tank */}
+      <mesh position={[1.08, 0.62, 0.85]} rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[0.27, 0.27, 1.15, 14]} />
+        <meshStandardMaterial color="#aeb5bc" metalness={0.8} roughness={0.3} />
+      </mesh>
+      {/* flatbed with yellow side rails */}
+      <mesh position={[0, 1.02, -1.35]} castShadow>
+        <boxGeometry args={[2.34, 0.14, 4.7]} />
+        <meshStandardMaterial color="#6d7278" metalness={0.6} roughness={0.45} />
+      </mesh>
+      {[-1, 1].map((sd) => (
+        <mesh key={sd} position={[sd * 1.14, 1.2, -1.35]}>
+          <boxGeometry args={[0.07, 0.34, 4.7]} />
+          <meshStandardMaterial color="#e8a317" roughness={0.5} />
+        </mesh>
+      ))}
+      {[-1, 1].map((sd) => (
+        <mesh key={sd} position={[sd * 1.0, 0.82, -3.72]}>
+          <boxGeometry args={[0.24, 0.16, 0.06]} />
+          <meshStandardMaterial color="#7a0d0d" emissive="#ff2222" emissiveIntensity={0.8} />
+        </mesh>
+      ))}
+      {/* tow boom + crossbar reaching to the hooked car */}
+      <mesh position={[0, 0.72, -4.3]} rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[0.07, 0.09, 1.5, 10]} />
+        <meshStandardMaterial color="#e8a317" roughness={0.5} metalness={0.4} />
+      </mesh>
+      <mesh position={[0, 0.5, -5.0]}>
+        <boxGeometry args={[0.74, 0.09, 0.09]} />
+        <meshStandardMaterial color="#23262b" roughness={0.55} />
+      </mesh>
+      <SimpleWheel x={-1.12} z={2.45} r={0.5} w={0.34} />
+      <SimpleWheel x={1.12} z={2.45} r={0.5} w={0.34} />
+      <SimpleWheel x={-1.12} z={-2.3} r={0.5} w={0.34} />
+      <SimpleWheel x={1.12} z={-2.3} r={0.5} w={0.34} />
+    </group>
+  );
+}

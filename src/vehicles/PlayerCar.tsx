@@ -11,7 +11,7 @@ import { createSedanGeometries, Sedan, DetailedWheel, makeClusterTexture, makeTo
 import { getFuelStations } from '../components/fuelStations';
 
 const SPAWN = new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z);
-const MAX_SPEED = 38, MAX_REVERSE = 10, WHEELBASE = 2.7;
+const MAX_SPEED = 33.4, MAX_REVERSE = 11, WHEELBASE = 2.7; // 33.4 m/s = 120 km/h top speed
 
 export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const group = useRef<THREE.Group>(null!);
@@ -54,14 +54,14 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false;
     }
 
-    const accelIn = playing && input.accel();
-    const brakeIn = playing && input.brake();
-    const leftIn = playing && input.left();
-    const rightIn = playing && input.right();
-    const hand = playing && input.handbrake();
+    const accelIn = playing && !p.towed && input.accel();
+    const brakeIn = playing && !p.towed && input.brake();
+    const leftIn = playing && !p.towed && input.left();
+    const rightIn = playing && !p.towed && input.right();
+    const hand = playing && !p.towed && input.handbrake();
     p.throttle = accelIn ? 1 : 0;
     p.braking = brakeIn || hand;
 
@@ -74,7 +74,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     // --- longitudinal dynamics ---
     const engineOn = p.fuel > 0;
     if (accelIn && engineOn) {
-      p.speed += 12.5 * (1 - dmgNorm * 0.55) * (1 - Math.max(0, p.speed) / MAX_SPEED) * dt;
+      p.speed += 15.5 * (1 - dmgNorm * 0.55) * (1 - 0.82 * Math.pow(Math.max(0, p.speed) / MAX_SPEED, 2)) * dt; // strong launch, still pulling at 120 km/h
       p.fuel = Math.max(0, p.fuel - dt * 0.55);
     }
     if (brakeIn) {
@@ -86,23 +86,24 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
     }
     // drag + rolling resistance
-    p.speed -= p.speed * 0.32 * dt;
+    p.speed -= p.speed * (accelIn ? 0.06 : 0.32) * dt; // low drag at full throttle so the car reaches its 120 km/h limit; engine braking when coasting
     if (!accelIn && !brakeIn && Math.abs(p.speed) < 0.6) p.speed *= Math.pow(0.02, dt);
     p.speed = THREE.MathUtils.clamp(p.speed, -MAX_REVERSE, MAX_SPEED * (1 - dmgNorm * 0.3));
 
     // --- bicycle-model yaw ---
     const grip = hand ? 1.45 : 1;
-    if (Math.abs(p.speed) > 0.05) {
+    if (!p.towed && Math.abs(p.speed) > 0.05) {
       p.heading -= (p.speed / WHEELBASE) * Math.tan(p.steer) * grip * dt * (hand ? 0.82 : 1);
     }
     const fwd = new THREE.Vector3(Math.sin(p.heading), 0, Math.cos(p.heading));
-    p.pos.addScaledVector(fwd, p.speed * dt);
+    if (!p.towed) p.pos.addScaledVector(fwd, p.speed * dt); // while towed, TowService drives the car
 
     // --- collisions: buildings as oriented boxes (OBB push-out) + world bounds ---
     const b = network.bounds, m = 14;
     p.pos.x = THREE.MathUtils.clamp(p.pos.x, b.minX + m, b.maxX - m);
     p.pos.z = THREE.MathUtils.clamp(p.pos.z, b.minZ + m, b.maxZ - m);
     crashCooldown.current -= dt;
+    if (!p.towed) {
     for (const bd of network.buildings) {
       const dx = p.pos.x - bd.x, dz = p.pos.z - bd.z;
       const ry = bd.ry ?? 0;
@@ -136,9 +137,11 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       }
     }
 
+    } // end collision block (skipped while towed)
+
     // --- fuel pump: refuel + repair while parked at a station ---
     p.refuelling = false;
-    if (playing) {
+    if (playing && !p.towed) {
       for (const fs of fuelStations) {
         if (Math.hypot(p.pos.x - fs.x, p.pos.z - fs.z) < 13 && Math.abs(p.speed) < 0.6) {
           if (p.fuel < 100 || (store.damageEnabled && p.damage > 0)) {
@@ -241,8 +244,8 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     if (p.frameCount % 5 === 0) {
       const gear = p.speed < -0.35 ? 'R' : p.speed > 0.35 ? 'D' : playing ? 'N' : 'P';
       const dmgRounded = store.damageEnabled ? Math.round(p.damage) : 0;
-      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling) {
-        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear: gear as any, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling });
+      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling || store.towed !== p.towed) {
+        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear: gear as any, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling, towed: p.towed });
       }
     }
   });
