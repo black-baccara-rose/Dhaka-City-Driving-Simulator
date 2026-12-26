@@ -312,14 +312,46 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
         if (!tollSeen.has(to)) { tollSeen.add(to); stack.push(to); }
       }
     }
-    let best: string | null = null, bestScore = Infinity;
-    for (const cn of comp) {
-      const dd = distDeck.get(cn), dg = distGround.get(cn);
-      if (dd === undefined || dg === undefined) continue; // need both anchors
-      const s = Math.abs(dd - dg);
-      if (s < bestScore) { bestScore = s; best = cn; }
+    // toll node: arc-length midpoint of the MAIN climb path (shortest ramp
+    // route from a ground anchor to a deck anchor) — the gate must sit on
+    // the line drivers actually take, middle of the green paint.
+    const gSrc = comp.filter((cn) => distGround.get(cn) === 0);
+    const dDst = new Set(comp.filter((cn) => distDeck.get(cn) === 0));
+    if (!gSrc.length || !dDst.size) return;
+    const distM = new Map<string, number>(), prevM = new Map<string, string>();
+    const pqM: [number, string][] = [];
+    for (const s0 of gSrc) { distM.set(s0, 0); pqM.push([0, s0]); }
+    let endNode: string | null = null;
+    while (pqM.length) {
+      let bi = 0;
+      for (let i = 1; i < pqM.length; i++) if (pqM[i][0] < pqM[bi][0]) bi = i;
+      const [d, u] = pqM.splice(bi, 1)[0];
+      if (d > (distM.get(u) ?? Infinity)) continue;
+      if (dDst.has(u) && d > 0) { endNode = u; break; }
+      for (const { to, len } of rampAdj.get(u) ?? []) {
+        const nd = d + len;
+        if (nd < (distM.get(to) ?? Infinity)) { distM.set(to, nd); prevM.set(to, u); pqM.push([nd, to]); }
+      }
     }
-    if (!best) return; // ramp fragment without a full climb: no toll
+    if (!endNode) return; // ramp fragment without a full climb: no toll
+    const pathNodes: string[] = [];
+    let curN: string | undefined = endNode;
+    while (curN) { pathNodes.push(curN); curN = prevM.get(curN); }
+    pathNodes.reverse();
+    let totalPath = 0;
+    const segLens: number[] = [];
+    for (let i = 0; i < pathNodes.length - 1; i++) {
+      let L = 0;
+      for (const { to, len } of rampAdj.get(pathNodes[i]) ?? []) if (to === pathNodes[i + 1]) L = len;
+      segLens.push(L);
+      totalPath += L;
+    }
+    let best = pathNodes[0], bestErr = Infinity, acc = 0;
+    for (let i = 0; i < pathNodes.length; i++) {
+      const err = Math.abs(acc - totalPath / 2);
+      if (err < bestErr) { bestErr = err; best = pathNodes[i]; }
+      if (i < segLens.length) acc += segLens[i];
+    }
     const node = (nodes as Map<string, any>).get(best);
     let ry = 0;
     for (const e of edges) {

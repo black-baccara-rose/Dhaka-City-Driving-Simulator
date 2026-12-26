@@ -32,6 +32,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const wasEngineOn = useRef(true);
   const prevGroundY = useRef(0);
   const tollCooldown = useRef(0);
+  const tollTarget = useRef<{ x: number; z: number } | null>(null); // gate the car is stopping at
   const slopeSmooth = useRef(0); // smoothed road slope under the car (rad, + = climbing)
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
@@ -86,7 +87,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08; p.tollTimer = 0; prevGroundY.current = 0; slopeSmooth.current = 0;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08; p.tollTimer = 0; prevGroundY.current = 0; slopeSmooth.current = 0; tollTarget.current = null;
     }
 
     let accelIn = playing && !p.towed && input.accel();
@@ -158,9 +159,26 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       const dec = 13 * dt;
       p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
     }
-    if (p.tollTimer > 0) { // held at the toll barrier
-      const dec = 16 * dt;
-      p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
+    if (p.tollTimer > 0) { // held at the toll barrier: roll to a stop AT the gate
+      const tg = tollTarget.current;
+      let usedProfile = false;
+      if (tg) {
+        // stop on ALONG-TRACK distance so the gate catches the car wherever
+        // in the lane it is (not just near the centreline)
+        const along = (tg.x - p.pos.x) * Math.sin(p.heading) + (tg.z - p.pos.z) * Math.cos(p.heading);
+        if (along > 0 && p.speed > 0) {
+          if (along <= 3.2) { p.speed = 0; usedProfile = true; } // arrived: full stop at the gate
+          else {
+            const hold = (along - 3.2) * 2.2; // ease off so the car stops ~3 m before the gate
+            if (p.speed > hold) p.speed = Math.max(hold, p.speed - 26 * dt);
+            usedProfile = true;
+          }
+        }
+      }
+      if (!usedProfile) {
+        const dec = 16 * dt;
+        p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
+      }
     }
     // ramp gravity: climbing scrubs a little speed, descending gains a little
     if (p.tollTimer <= 0 && Math.abs(slopeSmooth.current) > 0.008 && (Math.abs(p.speed) > 0.4 || accelIn)) {
@@ -277,7 +295,12 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
           }
         }
       }
-      p.pos.y += (gy - p.pos.y) * Math.min(1, dt * 16);
+      // follow road height with a vertical slew limit, so edge switches at
+      // junctions / steep connectors can't lurch the car up or down
+      const dyRaw = (gy - p.pos.y) * Math.min(1, dt * 16);
+      const dyMax = (2 + Math.abs(p.speed) * 0.45) * dt;
+      // sinking settles faster than rising (no snap-up lurch, no floaty drop)
+      p.pos.y += Math.max(-dyMax * 1.6, Math.min(dyMax, dyRaw));
       const rawSlope = groundSlopeAt(network, p.pos.x, p.pos.z, p.heading, gy);
       slopeSmooth.current += (rawSlope - slopeSmooth.current) * Math.min(1, dt * 5);
       slopePitch = slopeSmooth.current;
@@ -286,8 +309,8 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       // car reaches the gate at its own level, whichever direction it climbs
       if (playing && p.tollTimer <= 0 && tollCooldown.current <= 0) {
         for (const t of network.tolls) {
-          if (Math.abs(p.pos.y - t.y) < 2.2 && Math.hypot(p.pos.x - t.x, p.pos.z - t.z) < 7) {
-            p.tollTimer = 3; tollCooldown.current = 10; sound.shift(0.6); break;
+          if (Math.abs(p.pos.y - t.y) < 2.2 && Math.hypot(p.pos.x - t.x, p.pos.z - t.z) < 12) {
+            p.tollTimer = 3; tollCooldown.current = 10; tollTarget.current = { x: t.x, z: t.z }; sound.shift(0.6); break;
           }
         }
       }
