@@ -21,10 +21,11 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
   const damage = useGameStore((s) => s.damage);
   const damageEnabled = useGameStore((s) => s.damageEnabled);
   const refuelling = useGameStore((s) => s.refuelling);
+  const towed = useGameStore((s) => s.towed);
   const fps = useGameStore((s) => s.fps);
   const cam = useGameStore((s) => s.cameraMode);
   const set = useGameStore((s) => s.set);
-  const angle = -120 + Math.min(240, (speed / 180) * 240);
+  const angle = -120 + Math.min(240, (speed / 140) * 240);
 
   return (
     <div className="hud">
@@ -56,7 +57,7 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
         <svg width="210" height="118" viewBox="0 0 210 118">
           <path d="M25 105 A82 82 0 0 1 185 105" fill="none" stroke="rgba(255,255,255,.18)" strokeWidth="10" strokeLinecap="round" />
           <path d="M25 105 A82 82 0 0 1 185 105" fill="none" stroke="#2fbf71" strokeWidth="10" strokeLinecap="round"
-            strokeDasharray={`${Math.min(1, speed / 180) * 258} 258`} />
+            strokeDasharray={`${Math.min(1, speed / 140) * 258} 258`} />
           <g transform={`rotate(${angle} 105 105)`}>
             <line x1="105" y1="105" x2="105" y2="38" stroke="#f42a41" strokeWidth="4" strokeLinecap="round" />
           </g>
@@ -70,7 +71,7 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
           ))}
         </div>
         <div className="fuelbar"><div style={{ width: `${fuel}%` }} /></div>
-        <div className="fuellabel">{refuelling ? '⛽ REFUELLING + REPAIRING…' : <>⛽ FUEL {fuel}%{fuel === 0 ? ' — EMPTY! fuel pump or press R' : ''}</>}</div>
+        <div className="fuellabel">{towed ? '🚛 TOWING TO NEAREST FUEL PUMP…' : refuelling ? '⛽ REFUELLING + REPAIRING…' : <>⛽ FUEL {fuel}%{fuel === 0 ? ' — EMPTY! tow truck coming…' : ''}</>}</div>
         {damageEnabled && (
           <>
             <div className="fuelbar" title="Car damage">
