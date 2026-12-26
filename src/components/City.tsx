@@ -43,6 +43,7 @@ export default function City({ network }: { network: UttaraNetwork }) {
   const sigPoleRef = useRef<THREE.InstancedMesh>(null);
   const sigBoxRef = useRef<THREE.InstancedMesh>(null);
   const pillarRef = useRef<THREE.InstancedMesh>(null);
+  const postRef = useRef<THREE.InstancedMesh>(null);
   const lampR = useRef<THREE.InstancedMesh>(null);
   const lampY = useRef<THREE.InstancedMesh>(null);
   const lampG = useRef<THREE.InstancedMesh>(null);
@@ -68,7 +69,7 @@ export default function City({ network }: { network: UttaraNetwork }) {
       const ux = dx / len, uz = dz / len, rx = -uz, rz = ux;
       if (e.cls === 'deck' || e.cls === 'ramp') {
         // centre dashes ride on the deck surface; no trees/lamps on the bridge
-        if (e.cls === 'deck') for (let d = 8; d < len - 6; d += 12) {
+        for (let d = 8; d < len - 6; d += 12) { // deck + ramp centre dashes ride the surface
           const t = d / len;
           dashPts.push({ x: e.ax + dx * t, z: e.az + dz * t, ry: Math.atan2(dx, dz), y: e.yA + (e.yB - e.yA) * t + 0.07 });
         }
@@ -95,31 +96,84 @@ export default function City({ network }: { network: UttaraNetwork }) {
     }
     // ---- overbridge deck + ramps: merged ribbon geometry following edge heights ----
     const elevPos: number[] = [], elevIdx: number[] = [], railPos: number[] = [], railIdx: number[] = [];
-    let vb = 0, rb = 0;
+    const steelPos: number[] = [], steelIdx: number[] = [];
+    let vb = 0, rb = 0, sb = 0;
     const pushQuad = (arr: number[], idx: number[], base: number, pts: number[][]) => {
       for (const p of pts) arr.push(p[0], p[1], p[2]);
       idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
       return base + 4;
     };
     const pillarPts: { x: number; z: number; top: number }[] = [];
+    const postPts: { x: number; z: number; y0: number; y1: number; ry: number }[] = [];
     const groundEdges = network.edges.filter((e) => e.cls === 'main' || e.cls === 'branch');
+    const capNodes = new Map<string, { x: number; z: number; r: number }>();
     for (const e of network.edges) {
       if (e.cls !== 'deck' && e.cls !== 'ramp') continue;
       const dx = e.bx - e.ax, dz = e.bz - e.az;
       const len = Math.hypot(dx, dz); if (len < 0.5) continue;
       const ux = dx / len, uz = dz / len, rx = -uz, rz = ux, hw = e.width / 2;
-      const AL = [e.ax + rx * hw, e.yA, e.az + rz * hw], AR = [e.ax - rx * hw, e.yA, e.az - rz * hw];
-      const BL = [e.bx + rx * hw, e.yB, e.bz + rz * hw], BR = [e.bx - rx * hw, e.yB, e.bz - rz * hw];
-      vb = pushQuad(elevPos, elevIdx, vb, [AL, AR, BR, BL]);
-      if (e.cls === 'deck') { // edge beams under the deck sides
-        const bd = 0.55;
-        vb = pushQuad(elevPos, elevIdx, vb, [AL, BL, [e.bx + rx * hw, e.yB - bd, e.bz + rz * hw], [e.ax + rx * hw, e.yA - bd, e.az + rz * hw]]);
-        vb = pushQuad(elevPos, elevIdx, vb, [AR, [e.ax - rx * hw, e.yA - bd, e.az - rz * hw], [e.bx - rx * hw, e.yB - bd, e.bz - rz * hw], BR]);
+      // ramps get a small run-out extension (slope extrapolated, clamped to
+      // 0..6 m) so consecutive ramp quads overlap instead of leaving wedge
+      // gaps at bends
+      let ax2 = e.ax, az2 = e.az, ay2 = e.yA, bx2 = e.bx, bz2 = e.bz, by2 = e.yB;
+      if (e.cls === 'ramp') {
+        const ext = Math.min(3, len * 0.25), dy = (e.yB - e.yA) / len;
+        ax2 -= ux * ext; az2 -= uz * ext; ay2 = Math.max(0, Math.min(6, e.yA - dy * ext));
+        bx2 += ux * ext; bz2 += uz * ext; by2 = Math.max(0, Math.min(6, e.yB + dy * ext));
       }
-      for (const side of [1, -1]) { // guard rails along both edges
-        const o = (hw - 0.18) * side, rh = 0.75;
-        const A1 = [e.ax + rx * o, e.yA, e.az + rz * o], B1 = [e.bx + rx * o, e.yB, e.bz + rz * o];
-        rb = pushQuad(railPos, railIdx, rb, [A1, B1, [B1[0], B1[1] + rh, B1[2]], [A1[0], A1[1] + rh, A1[2]]]);
+      const AL = [ax2 + rx * hw, ay2, az2 + rz * hw], AR = [ax2 - rx * hw, ay2, az2 - rz * hw];
+      const BL = [bx2 + rx * hw, by2, bz2 + rz * hw], BR = [bx2 - rx * hw, by2, bz2 - rz * hw];
+      vb = pushQuad(elevPos, elevIdx, vb, [AL, AR, BR, BL]);
+      { // edge beams under both sides (deck and airborne ramp parts)
+        const bd = 0.55;
+        vb = pushQuad(elevPos, elevIdx, vb, [AL, BL, [BL[0], BL[1] - bd, BL[2]], [AL[0], AL[1] - bd, AL[2]]]);
+        vb = pushQuad(elevPos, elevIdx, vb, [AR, [AR[0], AR[1] - bd, AR[2]], [BR[0], BR[1] - bd, BR[2]], BR]);
+      }
+      // deck junction caps: flat discs at deck nodes fill the wedge gaps
+      // where deck ribbons meet at bends/junctions
+      if (e.cls === 'deck') {
+        for (const [nid, x, z] of [[e.a, e.ax, e.az], [e.b, e.bx, e.bz]] as const) {
+          const c = capNodes.get(nid) ?? { x, z, r: 0 };
+          c.r = Math.max(c.r, hw + 0.15); capNodes.set(nid, c);
+        }
+      }
+      // ---- concrete parapet + steel rail along both edges ----
+      const oOut = hw - 0.10, oIn = hw - 0.45, oMid = hw - 0.275, pTop = 0.55, rTop = 0.98, rBot = 0.84;
+      for (const side of [1, -1]) {
+        const so = oOut * side, si = oIn * side;
+        const AoB: number[] = [e.ax + rx * so, e.yA - 0.05, e.az + rz * so];
+        const BoB: number[] = [e.bx + rx * so, e.yB - 0.05, e.bz + rz * so];
+        const AoT: number[] = [AoB[0], e.yA + pTop, AoB[2]];
+        const BoT: number[] = [BoB[0], e.yB + pTop, BoB[2]];
+        const AiB: number[] = [e.ax + rx * si, e.yA, e.az + rz * si];
+        const BiB: number[] = [e.bx + rx * si, e.yB, e.bz + rz * si];
+        const AiT: number[] = [AiB[0], e.yA + pTop, AiB[2]];
+        const BiT: number[] = [BiB[0], e.yB + pTop, BiB[2]];
+        rb = pushQuad(railPos, railIdx, rb, [AoB, BoB, BoT, AoT]); // parapet outer face
+        rb = pushQuad(railPos, railIdx, rb, [AoT, BoT, BiT, AiT]); // parapet top cap
+        rb = pushQuad(railPos, railIdx, rb, [AiT, BiT, BiB, AiB]); // parapet inner face
+        // steel top rail: outer face + top bar + inner face
+        const AoR: number[] = [AoB[0], e.yA + rTop, AoB[2]], BoR: number[] = [BoB[0], e.yB + rTop, BoB[2]];
+        const AiR: number[] = [AiB[0], e.yA + rTop, AiB[2]], BiR: number[] = [BiB[0], e.yB + rTop, BiB[2]];
+        const AoRb: number[] = [AoB[0], e.yA + rBot, AoB[2]], BoRb: number[] = [BoB[0], e.yB + rBot, BoB[2]];
+        const AiRb: number[] = [AiB[0], e.yA + rBot, AiB[2]], BiRb: number[] = [BiB[0], e.yB + rBot, BiB[2]];
+        sb = pushQuad(steelPos, steelIdx, sb, [AoRb, BoRb, BoR, AoR]);
+        sb = pushQuad(steelPos, steelIdx, sb, [AoR, BoR, BiR, AiR]);
+        sb = pushQuad(steelPos, steelIdx, sb, [AiR, BiR, BiRb, AiRb]);
+        // mid rail outer strip
+        sb = pushQuad(steelPos, steelIdx, sb, [
+          [AoB[0], e.yA + 0.68, AoB[2]], [BoB[0], e.yB + 0.68, BoB[2]],
+          [BoB[0], e.yB + 0.76, BoB[2]], [AoB[0], e.yA + 0.76, AoB[2]],
+        ]);
+      }
+      // railing posts every ~4 m (only where the road is actually raised)
+      const ryE = Math.atan2(dx, dz);
+      for (let d = 2; d < len - 1; d += 4) {
+        const t = d / len, y = e.yA + (e.yB - e.yA) * t;
+        if (y < 0.8) continue;
+        for (const side of [1, -1]) {
+          postPts.push({ x: e.ax + dx * t + rx * oMid * side, z: e.az + dz * t + rz * oMid * side, y0: y + pTop, y1: y + rTop, ry: ryE });
+        }
       }
       const step = e.cls === 'deck' ? 20 : 16;
       for (let d = 9; d < len - 5; d += step) {
@@ -137,6 +191,48 @@ export default function City({ network }: { network: UttaraNetwork }) {
         if (!blocked) pillarPts.push({ x, z, top: y - 0.55 });
       }
     }
+    // deck node caps (flat discs 3 cm above the ribbons: fills bend/junction
+    // wedge gaps without z-fighting the deck surface)
+    for (const c of capNodes.values()) {
+      const SEG = 12, cy = 6.03;
+      const center = vb; elevPos.push(c.x, cy, c.z); vb++;
+      const ringStart = vb;
+      for (let i = 0; i < SEG; i++) { const a = (i / SEG) * Math.PI * 2; elevPos.push(c.x + Math.cos(a) * c.r, cy, c.z + Math.sin(a) * c.r); vb++; }
+      for (let i = 0; i < SEG; i++) { const a = ringStart + i, b = ringStart + ((i + 1) % SEG); elevIdx.push(center, a, b); }
+    }
+    // end walls across dead-end deck termini (parapet + steel rail), matching
+    // the sealed-end collision in PlayerCar
+    {
+      const degE = new Map<string, number>(); const sole = new Map<string, any>();
+      const gTouchC = new Set<string>();
+      for (const ge of groundEdges) { gTouchC.add(ge.a); gTouchC.add(ge.b); }
+      for (const e of network.edges) {
+        if (e.cls !== 'deck' && e.cls !== 'ramp') continue;
+        degE.set(e.a, (degE.get(e.a) ?? 0) + 1); degE.set(e.b, (degE.get(e.b) ?? 0) + 1);
+        sole.set(e.a, e); sole.set(e.b, e);
+      }
+      degE.forEach((d, nid) => {
+        if (d !== 1 || gTouchC.has(nid)) return;
+        const e = sole.get(nid); if (!e || e.cls !== 'deck') return;
+        const atA = e.a === nid;
+        const nx = atA ? e.ax : e.bx, nz = atA ? e.az : e.bz, ny = atA ? e.yA : e.yB;
+        const dx = e.bx - e.ax, dz = e.bz - e.az; const L = Math.hypot(dx, dz) || 1;
+        const ux = dx / L, uz = dz / L, rx2 = -uz, rz2 = ux, hw2 = e.width / 2 - 0.1;
+        const out = atA ? -1 : 1;
+        const px = nx + ux * 0.1 * out, pz = nz + uz * 0.1 * out;
+        const L_B: number[] = [px + rx2 * hw2, ny - 0.05, pz + rz2 * hw2];
+        const R_B: number[] = [px - rx2 * hw2, ny - 0.05, pz - rz2 * hw2];
+        const L_T: number[] = [L_B[0], ny + 0.55, L_B[2]], R_T: number[] = [R_B[0], ny + 0.55, R_B[2]];
+        const L_R: number[] = [L_B[0], ny + 0.98, L_B[2]], R_R: number[] = [R_B[0], ny + 0.98, R_B[2]];
+        const L_Rb: number[] = [L_B[0], ny + 0.84, L_B[2]], R_Rb: number[] = [R_B[0], ny + 0.84, R_B[2]];
+        const L_Ti: number[] = [L_B[0] - ux * out * 0.35, ny + 0.55, L_B[2] - uz * out * 0.35];
+        const R_Ti: number[] = [R_B[0] - ux * out * 0.35, ny + 0.55, R_B[2] - uz * out * 0.35];
+        rb = pushQuad(railPos, railIdx, rb, [L_B, R_B, R_T, L_T]);
+        rb = pushQuad(railPos, railIdx, rb, [L_T, R_T, R_Ti, L_Ti]);
+        sb = pushQuad(steelPos, steelIdx, sb, [L_Rb, R_Rb, R_R, L_R]);
+        sb = pushQuad(steelPos, steelIdx, sb, [L_R, R_R, [R_Ti[0], ny + 0.98, R_Ti[2]], [L_Ti[0], ny + 0.98, L_Ti[2]]]);
+      });
+    }
     const elevGeom = new THREE.BufferGeometry();
     elevGeom.setAttribute('position', new THREE.Float32BufferAttribute(elevPos, 3));
     elevGeom.setIndex(elevIdx);
@@ -145,6 +241,10 @@ export default function City({ network }: { network: UttaraNetwork }) {
     railGeom.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
     railGeom.setIndex(railIdx);
     railGeom.computeVertexNormals();
+    const steelGeom = new THREE.BufferGeometry();
+    steelGeom.setAttribute('position', new THREE.Float32BufferAttribute(steelPos, 3));
+    steelGeom.setIndex(steelIdx);
+    steelGeom.computeVertexNormals();
 
     // traffic-signal heads: two per signalized junction (NS-facing and EW-facing)
     const signals: { x: number; z: number; axis: 'NS' | 'EW' }[] = [];
@@ -153,7 +253,7 @@ export default function City({ network }: { network: UttaraNetwork }) {
       signals.push({ x: n.x + 9, z: n.z - 9, axis: 'NS' });
       signals.push({ x: n.x - 9, z: n.z + 9, axis: 'EW' });
     });
-    return { flat, treePts, lampPts, dashPts, signals, junctionInset, elevGeom, railGeom, pillarPts };
+    return { flat, treePts, lampPts, dashPts, signals, junctionInset, elevGeom, railGeom, steelGeom, pillarPts, postPts };
   }, [network]);
 
   const facade = useMemo(() => facadeTexture(), []);
@@ -227,6 +327,11 @@ export default function City({ network }: { network: UttaraNetwork }) {
     });
     if (pillarRef.current) pillarRef.current.instanceMatrix.needsUpdate = true;
 
+    data.postPts.forEach((p, i) => {
+      setInst(postRef.current, i, p.x, (p.y0 + p.y1) / 2, p.z, p.ry, 0.13, Math.max(0.05, p.y1 - p.y0), 0.13);
+    });
+    if (postRef.current) postRef.current.instanceMatrix.needsUpdate = true;
+
     data.signals.forEach((s, i) => {
       setInst(sigPoleRef.current, i, s.x, 2.1, s.z, 0, 1, 1, 1);
       setInst(sigBoxRef.current, i, s.x, 4.15, s.z, 0, 1, 1, 1);
@@ -286,9 +391,16 @@ export default function City({ network }: { network: UttaraNetwork }) {
       <mesh geometry={data.elevGeom} castShadow receiveShadow>
         <meshStandardMaterial color="#454b52" roughness={0.95} side={THREE.DoubleSide} />
       </mesh>
-      <mesh geometry={data.railGeom}>
-        <meshStandardMaterial color="#a8b2ba" roughness={0.8} side={THREE.DoubleSide} />
+      <mesh geometry={data.railGeom} castShadow receiveShadow>
+        <meshStandardMaterial color="#99a1a6" roughness={0.9} side={THREE.DoubleSide} />
       </mesh>
+      <mesh geometry={data.steelGeom}>
+        <meshStandardMaterial color="#c3ccd2" roughness={0.35} metalness={0.75} side={THREE.DoubleSide} />
+      </mesh>
+      <instancedMesh key={`post${data.postPts.length}`} ref={postRef} args={[undefined, undefined, Math.max(1, data.postPts.length)]}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#aeb8bf" roughness={0.45} metalness={0.6} />
+      </instancedMesh>
       <instancedMesh key={`pil${data.pillarPts.length}`} ref={pillarRef} args={[undefined, undefined, Math.max(1, data.pillarPts.length)]} castShadow>
         <cylinderGeometry args={[0.55, 0.72, 1, 10]} />
         <meshStandardMaterial color="#8f979e" roughness={0.9} />

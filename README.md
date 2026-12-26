@@ -54,7 +54,7 @@ On-screen touch buttons are included for mobile/tablet play.
 - **Session stats** — HUD shows trip odometer and session top speed under the fuel gauge.
 - **Credit** — “Made by **MDHH GROUP**” (mdhh-group.netlify.app) in the main menu footer, pause menu and Credits tab.
 
-## 🌉 New map: overbridge + ramps + toll plaza (v1.11)
+## 🌉 New map: overbridge + ramps + toll plaza (v1.11–v1.12)
 
 The world now follows the new **`road_network-2.png`**:
 
@@ -63,6 +63,8 @@ The world now follows the new **`road_network-2.png`**:
 - **🟡 Yellow = overbridge** — an elevated deck **6 m above the ground**, with edge beams, guard rails and concrete pillars. Red/black roads pass **underneath** it (there is a separate level — you can drive under the bridge while traffic crosses on top).
 - **🟢 Green = overbridge ramps** — the entry/exit ramps up and down to the deck.
 - **🛂 Toll plaza** — when you finish climbing a ramp onto the deck, or finish descending back to the ground, a toll barrier stops you for **3 seconds** (blue “TOLL PLAZA” countdown box above the speedometer) before you continue.
+- **Railings that actually hold you** — concrete parapets with steel top/mid rails and posts run along both sides of the deck and ramps, plus an end wall across dead-end deck termini, and deck junction caps fill the wedge gaps where ribbons meet. The railing is solid in physics too: hit it and the car scrapes along (scrubbing speed, hard hits add damage) instead of falling off the bridge. Roads passing underneath are unaffected.
+- **Smooth ramps** — degenerate 1–3 m snap-artifact edges that joined a deck node straight down to a ground node (a near-vertical wall of road the car used to jerk over) are removed, and ramp heights are neighbour-smoothed with the anchors fixed. The steepest ramp grade is now ≈14% all the way up, with matching car pitch and a gentle gravity pull while climbing/descending.
 - The minimap colours the deck **yellow** and the ramps **green** so you can spot the overbridge at a glance. Traffic also uses the deck/ramps (it stays on its level at crossings).
 
 Re-generate `roads.geojson` from the PNG anytime with:

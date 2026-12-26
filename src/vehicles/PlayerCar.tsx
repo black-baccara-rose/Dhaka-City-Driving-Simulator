@@ -32,6 +32,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const wasEngineOn = useRef(true);
   const prevGroundY = useRef(0);
   const tollCooldown = useRef(0);
+  const slopeSmooth = useRef(0); // smoothed road slope under the car (rad, + = climbing)
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
   const geometries = useMemo(() => createSedanGeometries(), []);
@@ -39,6 +40,30 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const screenTex = useMemo(() => makeTouchscreenTexture(), []);
   const logoTex = useMemo(() => makeLogoTexture(), []);
   const fuelStations = useMemo(() => getFuelStations(network), [network]);
+  // elevated edges + node info for parapet-rail collision on the overbridge
+  const elev = useMemo(() => {
+    const list = network.edges
+      .filter((e) => e.cls === 'deck' || e.cls === 'ramp')
+      .map((e) => {
+        const dx = e.bx - e.ax, dz = e.bz - e.az, len = Math.hypot(dx, dz);
+        return { e, dx, dz, len, len2: dx * dx + dz * dz || 1e-6, hw: e.width / 2 };
+      })
+      .filter((x) => x.len > 0.5);
+    const nodes = new Map<string, { x: number; z: number; limit: number; deg: number; sealed: boolean }>();
+    for (const { e, hw } of list) {
+      for (const [nid, x, z] of [[e.a, e.ax, e.az], [e.b, e.bx, e.bz]] as const) {
+        const nn = network.nodes.get(nid);
+        const n = nodes.get(nid) ?? { x: nn?.x ?? x, z: nn?.z ?? z, limit: 0, deg: 0, sealed: false };
+        n.limit = Math.max(n.limit, hw - 1.35); n.deg++; nodes.set(nid, n);
+      }
+    }
+    // sealed = dead-end deck terminus (no ramp/ground continuation): the
+    // railing gets a wall across the end so the car can't drive off into air
+    const groundTouchN = new Set<string>();
+    for (const e of network.edges) if (e.cls === 'main' || e.cls === 'branch') { groundTouchN.add(e.a); groundTouchN.add(e.b); }
+    nodes.forEach((n, nid) => { if (n.deg === 1 && !groundTouchN.has(nid)) n.sealed = true; });
+    return { list, nodes };
+  }, [network]);
   const smokeRefs = useRef<(THREE.Sprite | null)[]>([]);
   const smokeState = useRef(Array.from({ length: 18 }, () => ({ age: Math.random() * 1.6, life: 1 + Math.random() * 0.9, vx: 0, vy: 0, vz: 0 })));
   const smokeTex = useMemo(() => {
@@ -61,7 +86,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08; p.tollTimer = 0; prevGroundY.current = 0;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08; p.tollTimer = 0; prevGroundY.current = 0; slopeSmooth.current = 0;
     }
 
     let accelIn = playing && !p.towed && input.accel();
@@ -137,6 +162,10 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       const dec = 16 * dt;
       p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
     }
+    // ramp gravity: climbing scrubs a little speed, descending gains a little
+    if (p.tollTimer <= 0 && Math.abs(slopeSmooth.current) > 0.008 && (Math.abs(p.speed) > 0.4 || accelIn)) {
+      p.speed -= Math.sin(slopeSmooth.current) * 5.2 * dt;
+    }
     // drag + rolling resistance
     p.speed -= p.speed * (accelIn ? 0.06 : 0.32) * dt; // low drag at full throttle so the car reaches its 120 km/h limit; engine braking when coasting
     if (!accelIn && !brakeIn && Math.abs(p.speed) < 0.6) p.speed *= Math.pow(0.02, dt);
@@ -191,12 +220,67 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     } // end collision block (skipped while towed)
 
-    // --- elevation: ride the deck/ramps; toll plaza when changing level ---
-    let slopePitch = 0;
+    // --- elevation: ride the deck/ramps; parapet railings keep the car on
+    // the bridge; toll plaza when changing level ---
+    let slopePitch = slopeSmooth.current;
     if (!p.towed) {
-      const gy = groundHeightAt(network, p.pos.x, p.pos.z, p.heading, p.pos.y);
-      p.pos.y += (gy - p.pos.y) * Math.min(1, dt * 10);
-      slopePitch = groundSlopeAt(network, p.pos.x, p.pos.z, p.heading, gy);
+      let gy = groundHeightAt(network, p.pos.x, p.pos.z, p.heading, p.pos.y);
+      // --- railing collision: an invisible wall just inside the visible
+      // concrete parapet, so the car scrapes along instead of falling off ---
+      if (gy > 1.0) {
+        let bestD = Infinity, best: (typeof elev.list)[number] | null = null, bestT = 0, bestCx = 0, bestCz = 0;
+        for (const it of elev.list) {
+          const e = it.e;
+          if (p.pos.x < Math.min(e.ax, e.bx) - 16 || p.pos.x > Math.max(e.ax, e.bx) + 16) continue;
+          if (p.pos.z < Math.min(e.az, e.bz) - 16 || p.pos.z > Math.max(e.az, e.bz) + 16) continue;
+          let t = ((p.pos.x - e.ax) * it.dx + (p.pos.z - e.az) * it.dz) / it.len2;
+          t = Math.max(0, Math.min(1, t));
+          const ey = e.yA + (e.yB - e.yA) * t;
+          if (Math.abs(ey - gy) > 2.5) continue;
+          const cx = e.ax + it.dx * t, cz = e.az + it.dz * t;
+          const d = Math.hypot(p.pos.x - cx, p.pos.z - cz);
+          if (d < bestD) { bestD = d; best = it; bestT = t; bestCx = cx; bestCz = cz; }
+        }
+        if (best) {
+          const e = best.e, limit = best.hw - 1.35;
+          const along = bestT * best.len, fromEnd = Math.min(along, best.len - along);
+          let clamped = false;
+          if (fromEnd > 2.2) {
+            if (bestD > limit && bestD > 0.001) {
+              const nx = (p.pos.x - bestCx) / bestD, nz = (p.pos.z - bestCz) / bestD;
+              p.pos.x = bestCx + nx * limit; p.pos.z = bestCz + nz * limit; clamped = true;
+            }
+          } else {
+            const endId = along < best.len / 2 ? e.a : e.b;
+            const nd = elev.nodes.get(endId);
+            if (nd) {
+              const dxn = p.pos.x - nd.x, dzn = p.pos.z - nd.z, dn = Math.hypot(dxn, dzn);
+              if (nd.sealed) { // dead-end deck terminus: wall across the end
+                const ux = best.dx / best.len, uz = best.dz / best.len, outward = endId === e.a ? -1 : 1;
+                const rel = (dxn * ux + dzn * uz) * outward;
+                if (rel > 0) { p.pos.x -= ux * outward * rel; p.pos.z -= uz * outward * rel; }
+                if (dn > nd.limit && dn > 0.001) { p.pos.x = nd.x + (dxn / dn) * nd.limit; p.pos.z = nd.z + (dzn / dn) * nd.limit; }
+                clamped = true;
+              } else if (dn > nd.limit && dn > 0.001) { // junction mouth: stay within the node disc
+                p.pos.x = nd.x + (dxn / dn) * nd.limit; p.pos.z = nd.z + (dzn / dn) * nd.limit; clamped = true;
+              }
+            }
+          }
+          if (clamped) {
+            p.speed *= Math.max(0, 1 - 1.6 * dt); // scraping the rail scrubs speed
+            if (Math.abs(p.speed) > 7 && crashCooldown.current <= 0) {
+              if (store.damageEnabled) p.damage = Math.min(100, p.damage + (Math.abs(p.speed) - 5) * 0.7);
+              crashCooldown.current = 0.5;
+              sound.shift(0.4);
+            }
+            gy = groundHeightAt(network, p.pos.x, p.pos.z, p.heading, p.pos.y);
+          }
+        }
+      }
+      p.pos.y += (gy - p.pos.y) * Math.min(1, dt * 16);
+      const rawSlope = groundSlopeAt(network, p.pos.x, p.pos.z, p.heading, gy);
+      slopeSmooth.current += (rawSlope - slopeSmooth.current) * Math.min(1, dt * 5);
+      slopePitch = slopeSmooth.current;
       tollCooldown.current -= dt;
       if (playing && p.tollTimer <= 0 && tollCooldown.current <= 0) {
         const crossedUp = prevGroundY.current < 5.4 && gy >= 5.4; // reached the deck

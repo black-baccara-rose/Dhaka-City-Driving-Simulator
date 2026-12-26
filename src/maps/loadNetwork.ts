@@ -116,6 +116,23 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
     if (e.cls === 'deck') { deckTouch.add(e.a); deckTouch.add(e.b); }
     else if (e.cls === 'main' || e.cls === 'branch') { groundTouch.add(e.a); groundTouch.add(e.b); }
   }
+  // Remove degenerate micro ramp edges: traced green pixels snapped across a
+  // junction can leave 1-3 m segments directly joining a deck anchor (6 m) to
+  // a ground anchor (0 m) — a near-vertical wall of road the car jerks over.
+  // A real ramp needs run-up, so drop anchor-to-anchor ramp edges < 12 m
+  // (from both the edge list and the routing adjacency).
+  const edgeLenOf = (e: MapEdge) => Math.hypot(e.bx - e.ax, e.bz - e.az);
+  for (let i = edges.length - 1; i >= 0; i--) {
+    const e = edges[i];
+    if (e.cls !== 'ramp' || edgeLenOf(e) >= 12) continue;
+    const opposite = (deckTouch.has(e.a) && groundTouch.has(e.b)) || (groundTouch.has(e.a) && deckTouch.has(e.b));
+    if (!opposite) continue;
+    edges.splice(i, 1);
+    for (const [u, v] of [[e.a, e.b], [e.b, e.a]] as const) {
+      const arr = adjacency.get(u); if (!arr) continue;
+      const ix = arr.indexOf(v); if (ix >= 0) arr.splice(ix, 1);
+    }
+  }
   const rampAdj = new Map<string, { to: string; len: number }[]>();
   for (const e of edges) {
     if (e.cls !== 'ramp') continue;
@@ -156,7 +173,24 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
     if (dg === undefined) return DECK_Y;
     return (DECK_Y * dg) / (dd + dg);
   };
-  for (const e of edges) if (e.cls === 'ramp') { e.yA = rampY(e.a); e.yB = rampY(e.b); }
+  // Smooth the ramp profiles: neighbour-averaging (Laplace) iterations with
+  // the anchors held fixed replace the raw distance-ratio heights with a
+  // gentle, kink-free climb — no more zig-zag grades where ramp branches meet.
+  const rampHeight = new Map<string, number>();
+  rampAdj.forEach((_v, n) => rampHeight.set(n, rampY(n)));
+  const rampFixed = new Set<string>();
+  rampAdj.forEach((_v, n) => { if (distDeck.get(n) === 0 || distGround.get(n) === 0) rampFixed.add(n); });
+  for (let iter = 0; iter < 80; iter++) {
+    const next = new Map(rampHeight);
+    rampAdj.forEach((ns, n) => {
+      if (rampFixed.has(n) || !ns.length) return;
+      let sw = 0, sv = 0;
+      for (const { to, len } of ns) { const w = 1 / Math.max(0.5, len); sw += w; sv += w * (rampHeight.get(to) ?? 0); }
+      next.set(n, sv / sw);
+    });
+    rampHeight.clear(); next.forEach((v, k) => rampHeight.set(k, v));
+  }
+  for (const e of edges) if (e.cls === 'ramp') { e.yA = rampHeight.get(e.a) ?? e.yA; e.yB = rampHeight.get(e.b) ?? e.yB; }
   // toll plazas at both ends of every ramp (deck boundary + ground boundary)
   const tolls: TollPoint[] = [];
   const seenToll = new Set<string>();
