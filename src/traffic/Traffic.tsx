@@ -17,6 +17,7 @@ interface Agent {
   type: VType; cur: string; next: string; prev: string;
   dist: number; len: number; speed: number; heading: number;
   color: string; pos: THREE.Vector3; phase: number;
+  offX: number; offZ: number; // smoothed lane-offset vector (blended across junctions)
 }
 
 const edgeMapCache = new WeakMap<UttaraNetwork, Map<string, MapEdge>>();
@@ -361,6 +362,7 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
         color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
         pos: new THREE.Vector3(cn.x + ux0 * d0 + uz0 * lane0, yStart + (yEnd - yStart) * (len > 0 ? d0 / len : 0), cn.z + uz0 * d0 - ux0 * lane0),
         phase: Math.random() * 10,
+        offX: uz0 * lane0, offZ: -ux0 * lane0,
       });
     }
     return list;
@@ -396,6 +398,7 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
           const ec0 = edgeBetween(network, a.cur, a.next);
           const yy0 = ec0 ? (ec0.a === a.cur ? ec0.yA : ec0.yB) + (((ec0.a === a.cur ? ec0.yB : ec0.yA)) - (ec0.a === a.cur ? ec0.yA : ec0.yB)) * (a.len > 0 ? a.dist / a.len : 0) : 0;
           a.pos.set(cn0.x + ux0 * a.dist + uz0 * lane0, yy0, cn0.z + uz0 * a.dist - ux0 * lane0);
+          a.offX = uz0 * lane0; a.offZ = -ux0 * lane0;
           break;
         }
       }
@@ -440,8 +443,14 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
       const c2 = network.nodes.get(a.cur), n2 = network.nodes.get(a.next);
       let ux2 = ux, uz2 = uz;
       if (c2 && n2) { const l2 = Math.max(0.001, Math.hypot(n2.x - c2.x, n2.z - c2.z)); ux2 = (n2.x - c2.x) / l2; uz2 = (n2.z - c2.z) / l2; }
-      const px = c2 ? c2.x + ux2 * a.dist + uz2 * lane : a.pos.x;
-      const pz = c2 ? c2.z + uz2 * a.dist - ux2 * lane : a.pos.z;
+      // Blend the lane offset across junction switches instead of teleporting
+      // sideways: vehicles sweep through turns on the LEFT (Bangladesh) like a
+      // real turning radius, never darting to the wrong side at crossings.
+      const kOff = Math.min(1, dt * 3.2);
+      a.offX += (uz2 * lane - a.offX) * kOff;
+      a.offZ += (-ux2 * lane - a.offZ) * kOff;
+      const px = c2 ? c2.x + ux2 * a.dist + a.offX : a.pos.x;
+      const pz = c2 ? c2.z + uz2 * a.dist + a.offZ : a.pos.z;
       const ec = c2 && n2 ? edgeBetween(network, a.cur, a.next) : undefined;
       let yy = 0, yCur = 0, yNext = 0;
       if (ec) {

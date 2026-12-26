@@ -2,12 +2,12 @@ import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { UttaraNetwork } from '../maps/types';
-import { playerRef, trafficDots } from '../systems/playerRef';
+import { playerRef, trafficDots, policeDots } from '../systems/playerRef';
 import { input } from '../systems/input';
 import { sound } from '../systems/sound';
 import { useGameStore } from '../stores/useGameStore';
 import { SPAWN as SPAWN_POS } from '../utils/geo';
-import { groundHeightAt, groundSlopeAt } from '../utils/groundHeight';
+import { groundHeightAt } from '../utils/groundHeight';
 import { createSedanGeometries, Sedan, DetailedWheel, makeClusterTexture, makeTouchscreenTexture, makeLogoTexture } from './carModel';
 import { getFuelStations } from '../components/fuelStationData';
 
@@ -195,7 +195,26 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       p.heading -= (p.speed / WHEELBASE) * Math.tan(p.steer) * grip * dt * (hand ? 0.82 : 1);
     }
     const fwd = new THREE.Vector3(Math.sin(p.heading), 0, Math.cos(p.heading));
-    if (!p.towed) p.pos.addScaledVector(fwd, p.speed * dt); // while towed, TowService drives the car
+    // movement + elevation in substeps (>=90 Hz): road height sampled at BOTH
+    // axles and averaged, so edge switches at ramp joints / deck merges
+    // spread over the wheelbase instead of stepping the car up/down; the
+    // substepping also keeps ramp climbs smooth at low frame rates.
+    // (while towed, TowService drives the car)
+    if (!p.towed) {
+      const steps = Math.max(1, Math.min(6, Math.ceil(dt / (1 / 90))));
+      const sdt = dt / steps;
+      for (let si = 0; si < steps; si++) {
+        p.pos.addScaledVector(fwd, p.speed * sdt);
+        const gyF = groundHeightAt(network, p.pos.x + fwd.x * 1.35, p.pos.z + fwd.z * 1.35, p.heading, p.pos.y);
+        const gyR = groundHeightAt(network, p.pos.x - fwd.x * 1.35, p.pos.z - fwd.z * 1.35, p.heading, p.pos.y);
+        const gyS = (gyF + gyR) / 2;
+        const dyRaw = (gyS - p.pos.y) * Math.min(1, sdt * 16);
+        const dyMax = (2 + Math.abs(p.speed) * 0.45) * sdt;
+        // sinking settles faster than rising (no snap-up lurch, no floaty drop)
+        p.pos.y += Math.max(-dyMax * 1.6, Math.min(dyMax, dyRaw));
+        slopeSmooth.current += (Math.atan2(gyF - gyR, 2.7) - slopeSmooth.current) * Math.min(1, sdt * 5);
+      }
+    }
 
     // --- collisions: buildings as oriented boxes (OBB push-out) + world bounds ---
     const b = network.bounds, m = 14;
@@ -222,8 +241,8 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
         p.speed *= 0.35; crashCooldown.current = 0.4;
       } else p.speed *= 0.82;
     }
-    // soft traffic collision
-    for (const t of trafficDots) {
+    // soft traffic collision (traffic + police patrols)
+    for (const t of [...trafficDots, ...policeDots]) {
       const dx = p.pos.x - t.x, dz = p.pos.z - t.z;
       const d2 = dx * dx + dz * dz;
       if (d2 < 12 && d2 > 0.0001) {
@@ -295,14 +314,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
           }
         }
       }
-      // follow road height with a vertical slew limit, so edge switches at
-      // junctions / steep connectors can't lurch the car up or down
-      const dyRaw = (gy - p.pos.y) * Math.min(1, dt * 16);
-      const dyMax = (2 + Math.abs(p.speed) * 0.45) * dt;
-      // sinking settles faster than rising (no snap-up lurch, no floaty drop)
-      p.pos.y += Math.max(-dyMax * 1.6, Math.min(dyMax, dyRaw));
-      const rawSlope = groundSlopeAt(network, p.pos.x, p.pos.z, p.heading, gy);
-      slopeSmooth.current += (rawSlope - slopeSmooth.current) * Math.min(1, dt * 5);
+      // vertical follow + slope live in the substepped movement block above
       slopePitch = slopeSmooth.current;
       tollCooldown.current -= dt;
       // toll plaza sits mid-ramp (middle of the green line): stop when the

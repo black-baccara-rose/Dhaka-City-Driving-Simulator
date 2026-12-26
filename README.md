@@ -54,7 +54,7 @@ On-screen touch buttons are included for mobile/tablet play.
 - **Session stats** — HUD shows trip odometer and session top speed under the fuel gauge.
 - **Credit** — “Made by **MDHH GROUP**” (mdhh-group.netlify.app) in the main menu footer, pause menu and Credits tab.
 
-## 🌉 New map: overbridge + ramps + toll plaza (v1.11–v1.20)
+## 🌉 New map: overbridge + ramps + toll plaza (v1.11–v1.21)
 
 The world now follows the new **`road_network-2.png`**:
 
@@ -71,6 +71,7 @@ The world now follows the new **`road_network-2.png`**:
 - **Centre lines + more fuel pumps (v1.18)** — white centre-line dashes now run down the middle of **every** road (blue avenues and black branch/sector roads alike — ~12,600 dashes), kept out of junction boxes but flowing through plain bends; sidewalks now also continue through bends instead of stopping at every vertex. Fuel stations grew from 9 to **26** (blue **F** dots on both the minimap and the full map), so most drives to a pump are well under a kilometre.
 - **Tow to the road-nearest pump (v1.19)** — the tow truck now chooses its destination pump by **road distance** (Dijkstra over the ground network from your nearest junction) instead of straight-line distance, and routes there on ground roads only via shortest-path routing. All 26 pumps sit on one connected ground component, so a tow destination is always reachable; station access points are precomputed on the serving road, and the tow cruise is a little quicker (10.5 m/s).
 - **New paint: underpasses, wider overbridge, gear-paced tow (v1.20)** — the updated `road_network-2.png` paints black branch roads **under** the central overbridge (new underpass crossings now wired through the ground network, 3015 features). The overbridge is wider (deck 12→**15 m**, ramps 10→**12 m** — paint coverage now yellow 99.3%, green 92.7%, red 96.7%, black 96.4%, roundabout islands still empty). Ramp/deck joins weld by **projection-split** (the ramp tip splits the deck segment at its closest point) instead of sideways stub segments, and parapets now stop short at every merge mouth — railings stay at the road sides while climbing, never across the lane. The tow truck drives gear-paced by road class (branch 2nd, main 3rd, ramp ~18 m/s, deck 4th) with pure-pursuit steering; headless sim: all 9 ramps UP/DOWN at 12+22 m/s pass, tolls stop 3.1–3.4 m, under-deck driving perfectly level.
+- **Left-hand traffic polish, police patrols, smoother ramps (v1.21)** — traffic lane offsets now blend smoothly across junctions instead of teleporting sideways (no wrong-side darting at crossings; you drive on the left, oncoming traffic passes on your right). **6 police patrol cars** join the traffic — white sedans with blue POLICE livery and a strobing red/blue light bar (blue dots on the minimap, collidable like traffic) — cruising the whole network; when you crash hard or get stranded (dry tank / wrecked), the nearest patrol responds, parks beside you with beacons flashing to "note the problem", then resumes patrol. Ramp/deck climbs are smoother: road height is sampled at **both axles** and integrated in ≥90 Hz substeps (vertical jolt at ramp joints roughly halved in sim: 0.075→0.042 m/frame), at any frame rate.
 
 Re-generate `roads.geojson` from the PNG anytime with:
 

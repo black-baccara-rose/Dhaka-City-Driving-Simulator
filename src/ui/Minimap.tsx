@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UttaraNetwork } from '../maps/types';
-import { playerRef, trafficDots } from '../systems/playerRef';
+import { playerRef, trafficDots, policeDots } from '../systems/playerRef';
 import { useGameStore } from '../stores/useGameStore';
 import { getFuelStations } from '../components/fuelStationData';
 
@@ -62,6 +62,9 @@ export default function Minimap({ network }: { network: UttaraNetwork }) {
       // traffic
       g.fillStyle = '#ffb400';
       for (const t of trafficDots) { g.beginPath(); g.arc(X(t.x), Y(t.z), 2.6, 0, 7); g.fill(); }
+      // police patrols: blue dots
+      g.fillStyle = '#3d7bff';
+      for (const t of policeDots) { g.beginPath(); g.arc(X(t.x), Y(t.z), 3.1, 0, 7); g.fill(); }
       // tow truck: big BLINKING RED dot while a rescue is en route / towing
       if (p.towTruck.active) {
         const tx = X(p.towTruck.x), ty = Y(p.towTruck.z);

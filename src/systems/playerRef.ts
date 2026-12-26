@@ -25,3 +25,5 @@ export const playerRef = {
 };
 export interface TrafficDot { x: number; z: number; heading: number; }
 export const trafficDots: TrafficDot[] = [];
+/** Police patrol dots (drawn blue on the minimap, collidable like traffic). */
+export const policeDots: TrafficDot[] = [];
