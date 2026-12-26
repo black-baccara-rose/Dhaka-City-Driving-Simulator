@@ -1,0 +1,74 @@
+import type { UttaraNetwork } from '../maps/types';
+import { useGameStore } from '../stores/useGameStore';
+import { playerRef } from '../systems/playerRef';
+import { setTouchKey } from '../systems/input';
+import Minimap from './Minimap';
+
+function hold(code: string) {
+  return {
+    onPointerDown: (e: any) => { e.preventDefault(); setTouchKey(code, true); },
+    onPointerUp: () => setTouchKey(code, false),
+    onPointerLeave: () => setTouchKey(code, false),
+    onPointerCancel: () => setTouchKey(code, false),
+    onContextMenu: (e: any) => e.preventDefault(),
+  };
+}
+
+export default function HUD({ network }: { network: UttaraNetwork }) {
+  const speed = useGameStore((s) => s.speedKmh);
+  const gear = useGameStore((s) => s.gear);
+  const fuel = useGameStore((s) => s.fuel);
+  const fps = useGameStore((s) => s.fps);
+  const cam = useGameStore((s) => s.cameraMode);
+  const set = useGameStore((s) => s.set);
+  const angle = -120 + Math.min(240, (speed / 180) * 240);
+
+  return (
+    <div className="hud">
+      <div className="topbar">
+        <Minimap network={network} />
+      </div>
+      <div className="topright">
+        <div className="chip" title="Frames per second">{fps} FPS</div>
+        <div className="chip" title="Camera mode (C)">{cam === 'first' ? '🚗 Cockpit' : '🎥 Chase'} <span className="kbd">C</span></div>
+        <button className="chip" onClick={() => { playerRef.resetRequested = true; }} title="Reset vehicle (R)">↺ Reset</button>
+        <button className="chip" onClick={() => set({ screen: 'paused' })} title="Pause (Esc)">⏸</button>
+      </div>
+
+      <div className="touch left">
+        <button className="tbtn" {...hold('KeyA')}>◀</button>
+        <button className="tbtn" {...hold('KeyD')}>▶</button>
+      </div>
+      <div className="touch right">
+        <button className="tbtn" {...hold('Space')}>≡</button>
+        <button className="tbtn" style={{ background: 'rgba(160,30,40,.55)' }} {...hold('KeyS')}>▼</button>
+        <button className="tbtn" style={{ background: 'rgba(0,106,78,.55)' }} {...hold('KeyW')}>▲</button>
+      </div>
+
+      <div className="help-hint">
+        <span className="kbd">W</span> drive · <span className="kbd">S</span> brake/reverse · <span className="kbd">A</span><span className="kbd">D</span> steer · <span className="kbd">Space</span> handbrake · <span className="kbd">C</span> camera · <span className="kbd">H</span> horn · <span className="kbd">R</span> reset · <span className="kbd">Esc</span> pause
+      </div>
+
+      <div className="speedo">
+        <svg width="210" height="118" viewBox="0 0 210 118">
+          <path d="M25 105 A82 82 0 0 1 185 105" fill="none" stroke="rgba(255,255,255,.18)" strokeWidth="10" strokeLinecap="round" />
+          <path d="M25 105 A82 82 0 0 1 185 105" fill="none" stroke="#2fbf71" strokeWidth="10" strokeLinecap="round"
+            strokeDasharray={`${Math.min(1, speed / 180) * 258} 258`} />
+          <g transform={`rotate(${angle} 105 105)`}>
+            <line x1="105" y1="105" x2="105" y2="38" stroke="#f42a41" strokeWidth="4" strokeLinecap="round" />
+          </g>
+          <circle cx="105" cy="105" r="8" fill="#12241a" stroke="#7dd598" strokeWidth="2" />
+        </svg>
+        <div className="num">{speed}</div>
+        <div className="unit">KM/H</div>
+        <div className="gearbox">
+          {(['P', 'R', 'N', 'D'] as const).map((g) => (
+            <div key={g} className={`gear ${gear === g ? 'on' + (g === 'R' ? ' rev' : '') : ''}`}>{g}</div>
+          ))}
+        </div>
+        <div className="fuelbar"><div style={{ width: `${fuel}%` }} /></div>
+        <div className="fuellabel">⛽ FUEL {fuel}%{fuel === 0 ? ' — EMPTY! press R' : ''}</div>
+      </div>
+    </div>
+  );
+}
