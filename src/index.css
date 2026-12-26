@@ -61,6 +61,13 @@ input[type=range] { width:100%; accent-color:#2fbf71; height:26px; }
 .rpmbar > div { height:100%; transition:width .12s linear; }
 .rpmlabel { font-size:10px; color:#9fb8a2; margin-top:2px; letter-spacing:1px; }
 .tbtn.gearbtn { width:54px; height:54px; font-size:24px; background:rgba(18,52,96,.6); border-color:rgba(140,190,255,.6); }
+/* tow-rescue countdown box above the speedometer */
+.towbox { margin-bottom:10px; padding:9px 12px 10px; border-radius:12px; background:linear-gradient(180deg, rgba(170,44,10,.94), rgba(116,28,8,.94)); border:2px solid #ffb37a; box-shadow:0 8px 26px rgba(0,0,0,.55); animation:towpulse 1s ease-in-out infinite; }
+@keyframes towpulse { 50% { transform:scale(1.035); border-color:#ffffff; } }
+.towbox.towing { background:linear-gradient(180deg, rgba(0,128,86,.94), rgba(0,86,58,.94)); border-color:#7dd598; animation:none; }
+.towbox-title { font-size:15px; font-weight:900; letter-spacing:1px; color:#fff3e4; }
+.towbox-eta { font-size:36px; font-weight:900; line-height:1.08; color:#ffe3ae; text-shadow:0 2px 8px rgba(0,0,0,.45); }
+.towbox-sub { font-size:11px; font-weight:700; letter-spacing:.4px; color:#ffd9bd; }
 .gear.on { background:#007d5e; color:#fff; border-color:#7dd598; }
 .gear.on.rev { background:#c22333; border-color:#ff8b99; }
 .fuelbar { height:10px; border-radius:6px; background:rgba(0,0,0,.55); border:1px solid #3c5c47; margin-top:9px; overflow:hidden; }

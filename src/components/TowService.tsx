@@ -155,7 +155,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
     }
 
     // player pressed R (fuel restored) mid-job -> abort
-    if (s.phase !== 'idle' && s.phase !== 'leave' && s.phase !== 'dropoff' && p.fuel > 0.5) {
+    if (s.phase !== 'idle' && s.phase !== 'leave' && s.phase !== 'dropoff' && p.fuel > 0.5 && !(store.damageEnabled && p.damage >= 100)) {
       s.phase = 'idle';
       store.set({ towEta: 0 });
       p.towed = false;
@@ -201,7 +201,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
 
     switch (s.phase) {
       case 'idle': {
-        if (p.fuel <= 0 && Math.abs(p.speed) < 0.3 && !p.towed && stations.length) {
+        if ((p.fuel <= 0 || (store.damageEnabled && p.damage >= 100)) && Math.abs(p.speed) < 0.3 && !p.towed && stations.length) {
           s.stranded += dt;
           if (s.stranded > 0.6) {
             let best: FuelStation = stations[0], bd = Infinity;
@@ -346,6 +346,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         break;
       }
     }
+    // publish truck position for the minimap's blinking red dot
+    p.towTruck.x = g.position.x; p.towTruck.z = g.position.z;
+    p.towTruck.active = s.phase === 'respond' || s.phase === 'approach' || s.phase === 'hitch' || s.phase === 'tow' || s.phase === 'dropoff';
     g.rotation.y = s.heading;
   });
 

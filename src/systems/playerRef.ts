@@ -18,6 +18,7 @@ export const playerRef = {
   rpm: 0.08, // 0..1 normalised engine revs (derived from gear + speed)
   distanceM: 0, // odometer
   topSpeedKmh: 0,
+  towTruck: { x: 0, z: 0, active: false }, // live tow-truck position, drawn as a blinking red dot on the minimap
   fps: 60,
   frameCount: 0,
 };

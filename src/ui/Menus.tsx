@@ -34,7 +34,7 @@ function SettingsBody() {
         <button className={s.damageEnabled ? 'sel' : ''} onClick={() => set({ damageEnabled: true })}>On — crashes damage the car</button>
         <button className={!s.damageEnabled ? 'sel' : ''} onClick={() => { playerRef.damage = 0; set({ damageEnabled: false, damage: 0 }); }}>Off — no damage</button>
       </div>
-      <p className="note" style={{ marginTop: -6 }}>When damage is on, hard crashes bend the car (smoke, power loss, steering shake). Park at a fuel pump (blue F on the minimap) to refuel <i>and</i> repair.</p>
+      <p className="note" style={{ marginTop: -6 }}>When damage is on, hard crashes bend the car (smoke, power loss, steering shake). At <b>100% damage the car is wrecked</b> — engine off, and the tow truck takes you to a pump to repair (watch the red blinking dot on the minimap). Park at a fuel pump (blue F on the minimap) to refuel <i>and</i> repair.</p>
       <label className="row">Transmission <b>{s.transmission === 'auto' ? 'Auto 4AT' : 'Manual 4MT'}</b></label>
       <div className="seg">
         <button className={s.transmission === 'auto' ? 'sel' : ''} onClick={() => set({ transmission: 'auto' })}>Auto — shifts itself</button>
@@ -62,7 +62,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
   const s = useGameStore();
   const start = () => {
     sound.start(); sound.setVolume(s.volume);
-    if (playerRef.fuel <= 0) playerRef.resetRequested = true;
+    if (playerRef.fuel <= 0 || playerRef.damage >= 100) playerRef.resetRequested = true;
     s.set({ screen: 'playing', gear: 'N' });
   };
   return (

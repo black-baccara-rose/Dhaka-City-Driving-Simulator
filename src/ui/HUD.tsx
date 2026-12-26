@@ -32,6 +32,8 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
   const odo = useGameStore((s) => s.odometerKm);
   const topSpeed = useGameStore((s) => s.topSpeedKmh);
   const set = useGameStore((s) => s.set);
+  const wrecked = damageEnabled && damage >= 100;
+  const stranded = (fuel === 0 || wrecked) && !refuelling;
   const angle = -120 + Math.min(240, (speed / 140) * 240);
   const shiftNow = rpm >= 88 && gear !== 'R' && gear !== 'N' && gear !== '4';
 
@@ -68,6 +70,13 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
       </div>
 
       <div className="speedo">
+        {(stranded || towed) && (
+          <div className={`towbox${towed ? ' towing' : ''}`} title="Tow rescue status">
+            <div className="towbox-title">{towed ? '🚛 TOWING TO FUEL PUMP…' : '🚛 TOW TRUCK COMING'}</div>
+            {!towed && <div className="towbox-eta">{towEta > 0 ? `${towEta}s` : '···'}</div>}
+            <div className="towbox-sub">{towed ? 'Free rescue — hold on!' : fuel === 0 ? '⛔ Fuel empty — engine off' : '💥 Car wrecked — 100% damage'}</div>
+          </div>
+        )}
         <svg width="210" height="118" viewBox="0 0 210 118">
           <path d="M25 105 A82 82 0 0 1 185 105" fill="none" stroke="rgba(255,255,255,.18)" strokeWidth="10" strokeLinecap="round" />
           <path d="M25 105 A82 82 0 0 1 185 105" fill="none" stroke="#2fbf71" strokeWidth="10" strokeLinecap="round"
@@ -89,14 +98,14 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
         </div>
         <div className="rpmlabel">RPM {rpm}%{shiftNow ? ' — SHIFT UP! ⬆' : ''}</div>
         <div className="fuelbar"><div style={{ width: `${fuel}%` }} /></div>
-        <div className="fuellabel" style={fuel === 0 && !towed ? { color: '#ff9d5c' } : undefined}>{towed ? '🚛 TOWING TO NEAREST FUEL PUMP…' : refuelling ? '⛽ REFUELLING + REPAIRING…' : fuel === 0 ? <>⛔ ENGINE OFF — FUEL EMPTY! 🚛 Tow truck arriving in ~{towEta > 0 ? `${towEta}s` : 'a few moments'}…</> : <>⛽ FUEL {fuel}%</>}</div>
+        <div className="fuellabel" style={(fuel === 0 || wrecked) && !towed ? { color: '#ff9d5c' } : undefined}>{towed ? '🚛 TOWING TO NEAREST FUEL PUMP…' : refuelling ? '⛽ REFUELLING + REPAIRING…' : fuel === 0 ? <>⛔ ENGINE OFF — FUEL EMPTY! 🚛 Tow truck arriving in ~{towEta > 0 ? `${towEta}s` : 'a few moments'}…</> : wrecked ? <>💥 WRECKED! Engine off — tow truck coming 🚛</> : <>⛽ FUEL {fuel}%</>}</div>
         {damageEnabled && (
           <>
             <div className="fuelbar" title="Car damage">
               <div style={{ width: `${damage}%`, background: damage > 60 ? '#e53935' : damage > 30 ? '#fb8c00' : '#7dd598' }} />
             </div>
             <div className="fuellabel" style={{ color: damage > 60 ? '#ff8b99' : undefined }}>
-              🔧 DAMAGE {damage}%{damage > 60 ? ' — HEAVY! visit a fuel pump ⛽' : damage > 25 ? ' — smoke! repair at fuel pump' : ''}
+              🔧 DAMAGE {damage}%{damage >= 100 ? ' — 💥 WRECKED! tow truck coming, repair at pump' : damage > 60 ? ' — HEAVY! visit a fuel pump ⛽' : damage > 25 ? ' — smoke! repair at fuel pump' : ''}
             </div>
           </>
         )}

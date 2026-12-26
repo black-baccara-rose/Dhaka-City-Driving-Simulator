@@ -90,8 +90,9 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     }
 
     // --- longitudinal dynamics (4-speed gearbox) ---
-    const engineOn = p.fuel > 0;
-    if (wasEngineOn.current && !engineOn && playing && !p.towed) sound.engineStall(); // tank dry -> engine dies
+    const wrecked = store.damageEnabled && p.damage >= 100;
+    const engineOn = p.fuel > 0 && !wrecked;
+    if (wasEngineOn.current && !engineOn && playing && !p.towed) sound.engineStall(); // tank dry (or wrecked at 100% damage) -> engine dies
     wasEngineOn.current = engineOn;
     // automatic gearbox: up-shift near the redline, down-shift as speed falls
     if (store.transmission === 'auto' && !p.towed) {
