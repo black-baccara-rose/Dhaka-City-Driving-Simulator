@@ -77,7 +77,7 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
     const props = f.properties ?? {};
     const elev: 'deck' | 'ramp' | 'ground' = props.elev === 'deck' || props.elev === 'ramp' ? props.elev : 'ground';
     let width = widthFor(props.highway ?? 'residential');
-    if (elev === 'deck') width = 12; else if (elev === 'ramp') width = 10;
+    if (elev === 'deck') width = 15; else if (elev === 'ramp') width = 12; // wider overbridge (v1.20)
     const cls: EdgeCls = elev !== 'ground' ? elev : (width >= 11 ? 'main' : 'branch');
     const snapR = Number(props.snap) || 0;
     const oneway = props.oneway === 'yes' || props.oneway === 'true';
@@ -304,7 +304,7 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
         const nu = (nodes as Map<string, any>).get(u), nv = (nodes as Map<string, any>).get(v);
         edges.push({
           id: edges.length, a: u, b: v, ax: nu.x, az: nu.z, bx: nv.x, bz: nv.z,
-          width: 12, name: 'Overbridge', oneway: false, avenue: true,
+          width: 15, name: 'Overbridge', oneway: false, avenue: true,
           cls: 'deck', yA: DECK_Y, yB: DECK_Y,
         });
         if (!adjacency.has(u)) adjacency.set(u, []);

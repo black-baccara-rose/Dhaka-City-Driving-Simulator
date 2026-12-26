@@ -74,7 +74,7 @@ function TollGate({ toll }: { toll: TollPoint }) {
     if (lightRef.current) lightRef.current.color.set(g.rotation.z > 0.9 ? '#2ee66b' : '#ff3b30');
   });
 
-  const hw = 5.9; // gantry half-span: clears deck (12 m) and ramp (10 m) roads
+  const hw = 6.6; // gantry half-span: clears the wider deck (15 m) and ramp (12 m) roads
   return (
     <group position={[toll.x, toll.y + 0.02, toll.z]} rotation={[0, toll.ry, 0]}>
       {/* gantry columns + cross beam */}

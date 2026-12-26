@@ -35,6 +35,19 @@ function nearestGroundNode(net: UttaraNetwork, nodes: Set<string>, x: number, z:
   return best;
 }
 
+function nearestAnyNode(net: UttaraNetwork, x: number, z: number): string {
+  let best = '', bd = Infinity;
+  net.nodes.forEach((n) => {
+    const d = (n.x - x) * (n.x - x) + (n.z - z) * (n.z - z);
+    if (d < bd) { bd = d; best = n.id; }
+  });
+  return best;
+}
+
+/** Tow-truck cruise speed (m/s) by road class, mirroring the gearbox: branch
+ * roads in 2nd gear, red mains in 3rd, ramps in between, yellow deck in 4th. */
+const GEAR_SPEED: Record<string, number> = { branch: 15, main: 23, ramp: 18, deck: 30 };
+
 function heapPush(heap: [number, string][], d: number, id: string) {
   heap.push([d, id]);
   let i = heap.length - 1;
@@ -157,6 +170,11 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
     const n = network.nodes.get(node);
     return { node, dist: n ? Math.hypot(n.x - fx, n.z - fz) : 0 };
   }), [network, stations, ground]);
+  const edgeCls = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const e of network.edges) { m.set(`${e.a}|${e.b}`, e.cls); m.set(`${e.b}|${e.a}`, e.cls); }
+    return m;
+  }, [network]);
   const signTex = useMemo(() => towSignTexture(), []);
   const S = useRef({
     phase: 'idle' as Phase,
@@ -194,8 +212,8 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
     // nearest pump by ROAD distance from the player's nearest ground node —
     // a straight-line-nearest pump can sit across a barrier with a far longer drive
     const pickStation = (): { st: FuelStation; idx: number } => {
-      const pn = nearestGroundNode(network, ground.nodes, p.pos.x, p.pos.z);
-      const dists = roadDistances(network, ground.adj, pn, new Set(stationAccess.map((a) => a.node)));
+      const pn = nearestAnyNode(network, p.pos.x, p.pos.z);
+      const dists = roadDistances(network, network.adjacency, pn, new Set(stationAccess.map((a) => a.node)));
       let bestIdx = -1, bd = Infinity;
       stationAccess.forEach((a, i) => {
         const d = dists.get(a.node);
@@ -262,18 +280,43 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
       return dist;
     };
 
-    const followPath = (cruise: number): boolean => {
+    const gearSpeedAt = (wi: number): number => {
+      const path = s.path;
+      if (path.length < 2) return GEAR_SPEED.branch;
+      const i = Math.min(wi, path.length - 2);
+      return GEAR_SPEED[edgeCls.get(`${path[i]}|${path[i + 1]}`) ?? 'branch'] ?? GEAR_SPEED.branch;
+    };
+
+    const followPath = (minCruise: number): boolean => {
       const path = s.path;
       if (!path.length) return true;
+      const nodeAt = (i: number) => network.nodes.get(path[i]);
       while (s.wi < path.length - 1) {
-        const n = network.nodes.get(path[s.wi])!;
-        if (Math.hypot(n.x - g.position.x, n.z - g.position.z) < 8) s.wi++;
+        const n = nodeAt(s.wi)!, nn = nodeAt(s.wi + 1)!;
+        const dCur = Math.hypot(n.x - g.position.x, n.z - g.position.z);
+        const dNext = Math.hypot(nn.x - g.position.x, nn.z - g.position.z);
+        if (dCur < 8 || dNext < dCur) s.wi++;
         else break;
       }
-      const target = network.nodes.get(path[s.wi]);
-      if (!target) return true;
-      const d = driveTo(target.x, target.z, cruise);
-      return s.wi >= path.length - 1 && d < 3.5;
+      // pure-pursuit: aim at a point lookDist ahead along the path so the
+      // truck holds gear speed on straights instead of braking for each node
+      const lookDist = THREE.MathUtils.clamp(7 + Math.abs(s.speed) * 0.75, 9, 30);
+      let tx = nodeAt(s.wi)!.x, tz = nodeAt(s.wi)!.z;
+      let acc = 0;
+      for (let i = s.wi; i < path.length - 1; i++) {
+        const a = nodeAt(i)!, b = nodeAt(i + 1)!;
+        const seg = Math.hypot(b.x - a.x, b.z - a.z);
+        if (acc + seg >= lookDist && seg > 0.001) {
+          const t = (lookDist - acc) / seg;
+          tx = a.x + (b.x - a.x) * t; tz = a.z + (b.z - a.z) * t;
+          break;
+        }
+        acc += seg; tx = b.x; tz = b.z;
+      }
+      const cruise = Math.min(31, Math.max(minCruise, gearSpeedAt(s.wi)));
+      driveTo(tx, tz, cruise);
+      const last = nodeAt(path.length - 1)!;
+      return s.wi >= path.length - 1 && Math.hypot(last.x - g.position.x, last.z - g.position.z) < 3.5;
     };
 
     switch (s.phase) {
@@ -283,9 +326,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
           if (s.stranded > 0.6) {
             const pick = pickStation();
             s.station = pick.st; s.stationIdx = pick.idx;
-            const fromN = nearestGroundNode(network, ground.nodes, g.position.x, g.position.z);
-            const toN = nearestGroundNode(network, ground.nodes, p.pos.x, p.pos.z);
-            s.path = findGroundPath(network, ground.adj, fromN, toN);
+            const fromN = nearestAnyNode(network, g.position.x, g.position.z);
+            const toN = nearestAnyNode(network, p.pos.x, p.pos.z);
+            s.path = findGroundPath(network, network.adjacency, fromN, toN);
             s.wi = Math.min(1, s.path.length - 1);
             // GUARANTEE: the truck arrives within ~20 s of the car stopping.
             // If the depot is far (>310 m of road), dispatch the truck from a
@@ -294,7 +337,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
             // speed (below) be matched to the remaining distance.
             const total = pathLength(network, s.path, s.wi, g.position.x, g.position.z);
             if (total > 310) {
-              const dists = roadDistances(network, ground.adj, toN, undefined, 300);
+              const dists = roadDistances(network, network.adjacency, toN, undefined, 300);
               const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
               let bestN = '', bs = Infinity;
               dists.forEach((d, id) => {
@@ -309,7 +352,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
               if (bestN) {
                 const n = network.nodes.get(bestN)!;
                 g.position.set(n.x, 0, n.z);
-                s.path = findGroundPath(network, ground.adj, bestN, toN);
+                s.path = findGroundPath(network, network.adjacency, bestN, toN);
                 s.wi = Math.min(1, s.path.length - 1);
                 const nxt = network.nodes.get(s.path[Math.min(1, s.path.length - 1)]);
                 if (nxt) s.heading = Math.atan2(nxt.x - n.x, nxt.z - n.z);
@@ -355,9 +398,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         if (s.timer > 1.6 && !s.station) { s.phase = 'idle'; break; }
         if (s.timer > 1.6) {
           const st = s.station!;
-          const fromN = nearestGroundNode(network, ground.nodes, g.position.x, g.position.z);
+          const fromN = nearestAnyNode(network, g.position.x, g.position.z);
           const toN = stationAccess[s.stationIdx]?.node ?? nearestGroundNode(network, ground.nodes, st.x, st.z);
-          s.path = findGroundPath(network, ground.adj, fromN, toN);
+          s.path = findGroundPath(network, network.adjacency, fromN, toN);
           s.wi = Math.min(1, s.path.length - 1);
           p.towed = true;
           s.phase = 'tow';
@@ -366,7 +409,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
       }
       case 'tow': {
         setEta(0);
-        followPath(10.5); // steady tow pace so long drives to the nearest pump don't drag
+        followPath(0); // gear speed by road class: branch 2nd, main 3rd, deck 4th
         // rigid tow-bar follow: car centre sits 7.25 m behind the truck centre
         const fx = Math.sin(s.heading), fz = Math.cos(s.heading);
         p.pos.set(g.position.x - fx * 7.25, 0, g.position.z - fz * 7.25);
@@ -397,9 +440,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
           // head away, then return to depot parking near spawn's station
           const farX = g.position.x + Math.sin(s.heading) * 650;
           const farZ = g.position.z + Math.cos(s.heading) * 650;
-          const fromN = nearestGroundNode(network, ground.nodes, g.position.x, g.position.z);
-          const toN = nearestGroundNode(network, ground.nodes, farX, farZ);
-          s.path = findGroundPath(network, ground.adj, fromN, toN);
+          const fromN = nearestAnyNode(network, g.position.x, g.position.z);
+          const toN = nearestAnyNode(network, farX, farZ);
+          s.path = findGroundPath(network, network.adjacency, fromN, toN);
           s.wi = Math.min(1, s.path.length - 1);
           s.phase = 'leave';
         }

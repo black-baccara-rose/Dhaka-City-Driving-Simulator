@@ -843,35 +843,55 @@ def weld_cross_elevated(deck_feats, ramp_feats, max_dist=90):
         print(f"weld cross {label}: {welded} endpoints joined")
 
 
-def _proximity_weld_elevated(deck_feats, ramp_feats, ground_world):
-    """Join elevated endpoints to the nearest vertex of the class they meet
-    in the paint (ramp tip -> deck vertex at a yellow/green junction, ramp
-    tip -> ground vertex at a green/black junction, deck tip -> ramp vertex),
-    within 20 m (adjacent paint). No dangling-degree condition: with
-    endpoint welding, junction ends are shared within their own class, so
-    degree tests miss the cross-class join. Appending the exact target
-    coordinates makes the loader share one node across the junction."""
-    def verts_of(feats):
-        return [to_local(lon, lat) for f in feats for lon, lat in f["geometry"]["coordinates"]]
+def _closest_seg_point(feats, x, z):
+    """Closest point on any segment of feats to (x, z).
+    Returns (dist, px, pz, feat, seg_index); feat/seg_index locate the split
+    point so the target feature can be divided at the projection."""
+    best_d, best = 1e18, None
+    for f in feats:
+        cs = f["geometry"]["coordinates"]
+        pts = [to_local(lon, lat) for lon, lat in cs]
+        xs = [q[0] for q in pts]; zs = [q[1] for q in pts]
+        bx = 0.0 if min(xs) <= x <= max(xs) else min(abs(x - min(xs)), abs(x - max(xs)))
+        bz = 0.0 if min(zs) <= z <= max(zs) else min(abs(z - min(zs)), abs(z - max(zs)))
+        if math.hypot(bx, bz) >= best_d:
+            continue
+        for i in range(len(pts) - 1):
+            ax, az = pts[i]; bx2, bz2 = pts[i + 1]
+            dx, dz = bx2 - ax, bz2 - az
+            L2 = dx * dx + dz * dz
+            t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / L2))
+            px, pz = ax + dx * t, az + dz * t
+            dd = math.hypot(px - x, pz - z)
+            if dd < best_d:
+                best_d, best = dd, (px, pz, f, i)
+    if best is None:
+        return 1e18, 0.0, 0.0, None, -1
+    return best_d, best[0], best[1], best[2], best[3]
 
-    D = np.array(verts_of(deck_feats)) if deck_feats else np.zeros((0, 2))
-    G = np.array(ground_world) if ground_world else np.zeros((0, 2))
-    R = np.array(verts_of(ramp_feats)) if ramp_feats else np.zeros((0, 2))
 
-    def nearest(T, x, z):
-        if not len(T):
-            return None, 1e18
-        d = np.hypot(T[:, 0] - x, T[:, 1] - z)
-        j = int(np.argmin(d))
-        return (float(T[j, 0]), float(T[j, 1])), float(d[j])
+def _insert_seg_point(f, seg_i, px, pz):
+    """Insert the projection point into feat f at segment seg_i (splitting
+    it), unless the point is already a segment endpoint. Returns lonlat."""
+    if f is not None and seg_i is not None and seg_i >= 0:
+        cs = f["geometry"]["coordinates"]
+        ax, az = to_local(*cs[seg_i]); bx, bz = to_local(*cs[seg_i + 1])
+        if math.hypot(px - ax, pz - az) > 0.05 and math.hypot(px - bx, pz - bz) > 0.05:
+            cs.insert(seg_i + 1, to_lonlat(px, pz))
+    return to_lonlat(px, pz)
 
+
+def _proximity_weld_elevated(deck_feats, ramp_feats, ground_feats):
+    """Join elevated endpoints to the closest point on the road they meet
+    (deck segment / ground segment / ramp segment): the projection point is
+    inserted into the target feature (splitting its segment) and appended
+    to the source tip, so the loader shares one exact node and the join is
+    a clean T-flare on the far road's centreline instead of a sideways stub
+    segment to a distant vertex (which stabbed parapets across the lane).
+    Ramp tip -> deck within 45 m / ground within 20 m, preferring a target
+    AHEAD of the tip (underpass junctions: the deck vertex ahead beats a
+    nearer ground vertex below); deck tip -> ramp within 35 m."""
     joins = 0
-    # Ramp endpoints: weld to the nearest DECK vertex within 45 m or GROUND
-    # vertex within 20 m, preferring a candidate that lies AHEAD of the
-    # endpoint (along the ramp's outward tangent). Direction matters at
-    # underpass junctions: a ramp's deck-side tip can sit nearer (in XZ) to
-    # a ground vertex of the road passing underneath than to the deck
-    # vertex it must join — but the deck vertex is the one ahead of the tip.
     for f in ramp_feats:
         cs = f["geometry"]["coordinates"]
         pts_w = [to_local(lon, lat) for lon, lat in cs]
@@ -886,24 +906,21 @@ def _proximity_weld_elevated(deck_feats, ramp_feats, ground_world):
                 ox, oz = pts_w[-1][0] - pts_w[-2][0], pts_w[-1][1] - pts_w[-2][1]
             ol = math.hypot(ox, oz) or 1.0
             ox, oz = ox / ol, oz / ol
-            pd_, dd = nearest(D, x, z)
-            pg_, dg = nearest(G, x, z)
+            dd, dpx, dpz, df, di = _closest_seg_point(deck_feats, x, z)
+            dg, gpx, gpz, gf, gi = _closest_seg_point(ground_feats, x, z)
             cands = []
-            if pd_ is not None and dd <= 45:
-                cands.append((dd, pd_, dd > 0 and ((pd_[0] - x) * ox + (pd_[1] - z) * oz) >= 0.3 * dd))
-            if pg_ is not None and dg <= 20:
-                cands.append((dg, pg_, dg > 0 and ((pg_[0] - x) * ox + (pg_[1] - z) * oz) >= 0.3 * dg))
-            tgt = None
-            fwd = [c for c in cands if c[2]]
-            if fwd:
-                tgt = min(fwd)[1]
-            elif cands:
-                tgt = min(cands)[1]
-            if tgt and math.hypot(tgt[0] - x, tgt[1] - z) > 0.5:
+            if df is not None and dd <= 45:
+                cands.append((dd, dpx, dpz, df, di, dd > 0 and ((dpx - x) * ox + (dpz - z) * oz) >= 0.3 * dd))
+            if gf is not None and dg <= 20:
+                cands.append((dg, gpx, gpz, gf, gi, dg > 0 and ((gpx - x) * ox + (gpz - z) * oz) >= 0.3 * dg))
+            fwd = [c for c in cands if c[5]]
+            pick = min(fwd, key=lambda c: c[0]) if fwd else (min(cands, key=lambda c: c[0]) if cands else None)
+            if pick and pick[0] > 0.5:
+                ll = _insert_seg_point(pick[3], pick[4], pick[1], pick[2])
                 if at_start:
-                    cs.insert(0, to_lonlat(tgt[0], tgt[1]))
+                    cs.insert(0, ll)
                 else:
-                    cs.append(to_lonlat(tgt[0], tgt[1]))
+                    cs.append(ll)
                 joins += 1
     for f in deck_feats:
         cs = f["geometry"]["coordinates"]
@@ -919,17 +936,17 @@ def _proximity_weld_elevated(deck_feats, ramp_feats, ground_world):
                 ox, oz = pts_w[-1][0] - pts_w[-2][0], pts_w[-1][1] - pts_w[-2][1]
             ol = math.hypot(ox, oz) or 1.0
             ox, oz = ox / ol, oz / ol
-            pr, dr = nearest(R, x, z)
-            if pr is not None and 0.5 < dr <= 35:
-                ahead = ((pr[0] - x) * ox + (pr[1] - z) * oz) >= 0.3 * dr
+            dr, rpx, rpz, rf, ri = _closest_seg_point(ramp_feats, x, z)
+            if rf is not None and 0.5 < dr <= 35:
+                ahead = ((rpx - x) * ox + (rpz - z) * oz) >= 0.3 * dr
                 if dr <= 20 or ahead:
+                    ll = _insert_seg_point(rf, ri, rpx, rpz)
                     if at_start:
-                        cs.insert(0, to_lonlat(pr[0], pr[1]))
+                        cs.insert(0, ll)
                     else:
-                        cs.append(to_lonlat(pr[0], pr[1]))
+                        cs.append(ll)
                     joins += 1
-    print(f"proximity weld elevated: {joins} endpoints joined")
-
+    print(f"proximity weld elevated (projection-split): {joins} endpoints joined")
 
 def prune_isolated_elevated(deck_feats, ramp_feats, ground_world):
     """Drop elevated fragments that connect to nothing (loader snapping
@@ -1008,7 +1025,7 @@ _unc_r = green_mask & ~_cov_r
 print(f"ramp completion: {int(_unc_r.sum())} uncovered green px")
 if int(_unc_r.sum()) > 200:
     ramp_feats.extend(traced_features(_unc_r, "ramp", "secondary", 85, "Overbridge Ramp", 14))
-_proximity_weld_elevated(deck_feats, ramp_feats, existing_vertices)
+_proximity_weld_elevated(deck_feats, ramp_feats, list(out))  # out = ground feats here
 deck_feats, ramp_feats = prune_isolated_elevated(deck_feats, ramp_feats, existing_vertices)
 out.extend(deck_feats)
 out.extend(ramp_feats)
