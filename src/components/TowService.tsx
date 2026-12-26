@@ -11,26 +11,94 @@ import { useGameStore } from '../stores/useGameStore';
 
 type Phase = 'idle' | 'respond' | 'approach' | 'hitch' | 'tow' | 'dropoff' | 'leave';
 
-function nearestNode(net: UttaraNetwork, x: number, z: number): string {
+/** Ground-road-only graph: the tow truck never climbs the overbridge deck/ramps. */
+function buildGroundGraph(net: UttaraNetwork) {
+  const adj = new Map<string, string[]>();
+  const nodes = new Set<string>();
+  for (const e of net.edges) {
+    if (e.cls === 'deck' || e.cls === 'ramp') continue;
+    nodes.add(e.a); nodes.add(e.b);
+    if (!adj.has(e.a)) adj.set(e.a, []);
+    if (!adj.has(e.b)) adj.set(e.b, []);
+    adj.get(e.a)!.push(e.b); adj.get(e.b)!.push(e.a);
+  }
+  return { adj, nodes };
+}
+
+function nearestGroundNode(net: UttaraNetwork, nodes: Set<string>, x: number, z: number): string {
   let best = '', bd = Infinity;
-  net.nodes.forEach((n) => {
+  nodes.forEach((id) => {
+    const n = net.nodes.get(id); if (!n) return;
     const d = (n.x - x) * (n.x - x) + (n.z - z) * (n.z - z);
-    if (d < bd) { bd = d; best = n.id; }
+    if (d < bd) { bd = d; best = id; }
   });
   return best;
 }
 
-function findPath(net: UttaraNetwork, from: string, to: string): string[] {
+function heapPush(heap: [number, string][], d: number, id: string) {
+  heap.push([d, id]);
+  let i = heap.length - 1;
+  while (i > 0) {
+    const par = (i - 1) >> 1;
+    if (heap[par][0] <= heap[i][0]) break;
+    [heap[par], heap[i]] = [heap[i], heap[par]];
+    i = par;
+  }
+}
+
+function heapPop(heap: [number, string][]): [number, string] | undefined {
+  const top = heap[0];
+  const last = heap.pop();
+  if (last && heap.length) {
+    heap[0] = last;
+    let i = 0;
+    for (;;) {
+      const l = i * 2 + 1, r = l + 1;
+      let m = i;
+      if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+      if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+      if (m === i) break;
+      [heap[m], heap[i]] = [heap[i], heap[m]];
+      i = m;
+    }
+  }
+  return top;
+}
+
+/** Dijkstra road distances over the ground graph; stops once all targets (if given) are settled. */
+function roadDistances(net: UttaraNetwork, adj: Map<string, string[]>, start: string, targets?: Set<string>, maxDist = Infinity): Map<string, number> {
+  const dist = new Map<string, number>([[start, 0]]);
+  const remaining = targets ? new Set(targets) : null;
+  const heap: [number, string][] = [[0, start]];
+  while (heap.length) {
+    const [d, u] = heapPop(heap)!;
+    if (d > (dist.get(u) ?? Infinity) || d > maxDist) continue;
+    if (remaining) { remaining.delete(u); if (!remaining.size) break; }
+    const un = net.nodes.get(u); if (!un) continue;
+    for (const v of adj.get(u) ?? []) {
+      const vn = net.nodes.get(v); if (!vn) continue;
+      const nd = d + Math.hypot(vn.x - un.x, vn.z - un.z);
+      if (nd < (dist.get(v) ?? Infinity)) { dist.set(v, nd); heapPush(heap, nd, v); }
+    }
+  }
+  return dist;
+}
+
+/** Shortest ground-road path (Dijkstra) between two ground nodes. */
+function findGroundPath(net: UttaraNetwork, adj: Map<string, string[]>, from: string, to: string): string[] {
   if (from === to) return [from];
-  const prev = new Map<string, string | null>();
-  prev.set(from, null);
-  const q = [from];
-  let head = 0;
-  while (head < q.length) {
-    const u = q[head++];
+  const dist = new Map<string, number>([[from, 0]]);
+  const prev = new Map<string, string | null>([[from, null]]);
+  const heap: [number, string][] = [[0, from]];
+  while (heap.length) {
+    const [d, u] = heapPop(heap)!;
+    if (d > (dist.get(u) ?? Infinity)) continue;
     if (u === to) break;
-    for (const v of net.adjacency.get(u) ?? []) {
-      if (!prev.has(v)) { prev.set(v, u); q.push(v); }
+    const un = net.nodes.get(u); if (!un) continue;
+    for (const v of adj.get(u) ?? []) {
+      const vn = net.nodes.get(v); if (!vn) continue;
+      const nd = d + Math.hypot(vn.x - un.x, vn.z - un.z);
+      if (nd < (dist.get(v) ?? Infinity)) { dist.set(v, nd); prev.set(v, u); heapPush(heap, nd, v); }
     }
   }
   if (!prev.has(to)) return [to];
@@ -52,26 +120,6 @@ function pathLength(net: UttaraNetwork, path: string[], wi: number, x: number, z
   return len;
 }
 
-/** Dijkstra road distances from a node; stops expanding beyond maxDist. */
-function distancesFrom(net: UttaraNetwork, start: string, maxDist: number): Map<string, number> {
-  const dist = new Map<string, number>([[start, 0]]);
-  const visited = new Set<string>();
-  for (;;) {
-    let u = '', bu = Infinity;
-    dist.forEach((d, id) => { if (!visited.has(id) && d < bu) { bu = d; u = id; } });
-    if (!u || bu > maxDist) break;
-    visited.add(u);
-    const un = net.nodes.get(u);
-    if (!un) continue;
-    for (const v of net.adjacency.get(u) ?? []) {
-      const vn = net.nodes.get(v);
-      if (!vn) continue;
-      const nd = bu + Math.hypot(vn.x - un.x, vn.z - un.z);
-      if (nd < (dist.get(v) ?? Infinity)) dist.set(v, nd);
-    }
-  }
-  return dist;
-}
 
 const wrapAngle = (a: number) => {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -100,6 +148,15 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
   const group = useRef<THREE.Group>(null!);
   const beaconMat = useRef<THREE.MeshStandardMaterial>(null!);
   const stations = useMemo(() => getFuelStations(network), [network]);
+  const ground = useMemo(() => buildGroundGraph(network), [network]);
+  // access node per station: nearest ground node to its forecourt point (road edge)
+  const stationAccess = useMemo(() => stations.map((st) => {
+    const rx = -Math.cos(st.ry), rz = Math.sin(st.ry);
+    const fx = st.x - rx * st.side * 4, fz = st.z - rz * st.side * 4;
+    const node = nearestGroundNode(network, ground.nodes, fx, fz);
+    const n = network.nodes.get(node);
+    return { node, dist: n ? Math.hypot(n.x - fx, n.z - fz) : 0 };
+  }), [network, stations, ground]);
   const signTex = useMemo(() => towSignTexture(), []);
   const S = useRef({
     phase: 'idle' as Phase,
@@ -109,6 +166,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
     wi: 0,
     approachIdx: 0,
     station: null as FuelStation | null,
+    stationIdx: 0,
     timer: 0,
     stranded: 0,
     inited: false,
@@ -131,6 +189,24 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
       s.speed = 0;
       s.path = [];
       g.visible = true;
+    };
+
+    // nearest pump by ROAD distance from the player's nearest ground node —
+    // a straight-line-nearest pump can sit across a barrier with a far longer drive
+    const pickStation = (): { st: FuelStation; idx: number } => {
+      const pn = nearestGroundNode(network, ground.nodes, p.pos.x, p.pos.z);
+      const dists = roadDistances(network, ground.adj, pn, new Set(stationAccess.map((a) => a.node)));
+      let bestIdx = -1, bd = Infinity;
+      stationAccess.forEach((a, i) => {
+        const d = dists.get(a.node);
+        if (d !== undefined && d + a.dist < bd) { bd = d + a.dist; bestIdx = i; }
+      });
+      if (bestIdx < 0) { // player off the ground network: straight-line fallback
+        let ed = Infinity;
+        stations.forEach((st, i) => { const d = Math.hypot(st.x - p.pos.x, st.z - p.pos.z); if (d < ed) { ed = d; bestIdx = i; } });
+      }
+      const idx = Math.max(0, bestIdx);
+      return { st: stations[idx], idx };
     };
 
     if (!s.inited) {
@@ -205,15 +281,11 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         if ((p.fuel <= 0 || (store.damageEnabled && p.damage >= 100)) && Math.abs(p.speed) < 0.3 && !p.towed && stations.length) {
           s.stranded += dt;
           if (s.stranded > 0.6) {
-            let best: FuelStation = stations[0], bd = Infinity;
-            for (const st of stations) {
-              const d = Math.hypot(st.x - p.pos.x, st.z - p.pos.z);
-              if (d < bd) { bd = d; best = st; }
-            }
-            s.station = best;
-            const fromN = nearestNode(network, g.position.x, g.position.z);
-            const toN = nearestNode(network, p.pos.x, p.pos.z);
-            s.path = findPath(network, fromN, toN);
+            const pick = pickStation();
+            s.station = pick.st; s.stationIdx = pick.idx;
+            const fromN = nearestGroundNode(network, ground.nodes, g.position.x, g.position.z);
+            const toN = nearestGroundNode(network, ground.nodes, p.pos.x, p.pos.z);
+            s.path = findGroundPath(network, ground.adj, fromN, toN);
             s.wi = Math.min(1, s.path.length - 1);
             // GUARANTEE: the truck arrives within ~20 s of the car stopping.
             // If the depot is far (>310 m of road), dispatch the truck from a
@@ -222,7 +294,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
             // speed (below) be matched to the remaining distance.
             const total = pathLength(network, s.path, s.wi, g.position.x, g.position.z);
             if (total > 310) {
-              const dists = distancesFrom(network, toN, 300);
+              const dists = roadDistances(network, ground.adj, toN, undefined, 300);
               const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
               let bestN = '', bs = Infinity;
               dists.forEach((d, id) => {
@@ -237,7 +309,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
               if (bestN) {
                 const n = network.nodes.get(bestN)!;
                 g.position.set(n.x, 0, n.z);
-                s.path = findPath(network, bestN, toN);
+                s.path = findGroundPath(network, ground.adj, bestN, toN);
                 s.wi = Math.min(1, s.path.length - 1);
                 const nxt = network.nodes.get(s.path[Math.min(1, s.path.length - 1)]);
                 if (nxt) s.heading = Math.atan2(nxt.x - n.x, nxt.z - n.z);
@@ -283,9 +355,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         if (s.timer > 1.6 && !s.station) { s.phase = 'idle'; break; }
         if (s.timer > 1.6) {
           const st = s.station!;
-          const fromN = nearestNode(network, g.position.x, g.position.z);
-          const toN = nearestNode(network, st.x, st.z);
-          s.path = findPath(network, fromN, toN);
+          const fromN = nearestGroundNode(network, ground.nodes, g.position.x, g.position.z);
+          const toN = stationAccess[s.stationIdx]?.node ?? nearestGroundNode(network, ground.nodes, st.x, st.z);
+          s.path = findGroundPath(network, ground.adj, fromN, toN);
           s.wi = Math.min(1, s.path.length - 1);
           p.towed = true;
           s.phase = 'tow';
@@ -294,7 +366,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
       }
       case 'tow': {
         setEta(0);
-        followPath(8.5);
+        followPath(10.5); // steady tow pace so long drives to the nearest pump don't drag
         // rigid tow-bar follow: car centre sits 7.25 m behind the truck centre
         const fx = Math.sin(s.heading), fz = Math.cos(s.heading);
         p.pos.set(g.position.x - fx * 7.25, 0, g.position.z - fz * 7.25);
@@ -325,9 +397,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
           // head away, then return to depot parking near spawn's station
           const farX = g.position.x + Math.sin(s.heading) * 650;
           const farZ = g.position.z + Math.cos(s.heading) * 650;
-          const fromN = nearestNode(network, g.position.x, g.position.z);
-          const toN = nearestNode(network, farX, farZ);
-          s.path = findPath(network, fromN, toN);
+          const fromN = nearestGroundNode(network, ground.nodes, g.position.x, g.position.z);
+          const toN = nearestGroundNode(network, ground.nodes, farX, farZ);
+          s.path = findGroundPath(network, ground.adj, fromN, toN);
           s.wi = Math.min(1, s.path.length - 1);
           s.phase = 'leave';
         }
