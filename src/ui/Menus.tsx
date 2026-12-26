@@ -1,0 +1,165 @@
+import { useState } from 'react';
+import { useGameStore, type Quality } from '../stores/useGameStore';
+import { sound } from '../systems/sound';
+import { playerRef } from '../systems/playerRef';
+
+const CAR_COLORS = ['#c62828', '#1565c0', '#e8e8e8', '#20242a', '#1e7a34', '#d8b93a', '#6a1b9a', '#ef6c00'];
+const CAR_NAMES: Record<string, string> = {
+  '#c62828': 'Toyota Axio Style Sedan', '#1565c0': 'Premio Style Sedan', '#e8e8e8': 'Allion Style Sedan',
+  '#20242a': 'Midnight Black Sedan', '#1e7a34': 'Dhaka Green Sedan', '#d8b93a': 'Taxi Yellow Sedan',
+  '#6a1b9a': 'Royal Purple Sedan', '#ef6c00': 'Sunset Orange Sedan',
+};
+
+function SettingsBody() {
+  const s = useGameStore();
+  const set = s.set;
+  return (
+    <div>
+      <label className="row">Graphics quality</label>
+      <div className="seg">
+        {(['low', 'medium', 'high'] as Quality[]).map((q) => (
+          <button key={q} className={s.quality === q ? 'sel' : ''} onClick={() => set({ quality: q })}>
+            {q === 'low' ? 'Low · 30fps' : q === 'medium' ? 'Medium' : 'High'}</button>
+        ))}
+      </div>
+      <label className="row">Traffic density <b>{s.trafficDensity} vehicles</b></label>
+      <input type="range" min={0} max={40} step={2} value={s.trafficDensity}
+        onChange={(e) => set({ trafficDensity: Number(e.target.value) })} />
+      <label className="row">Render distance <b>{Math.round(s.renderDistance)} m</b></label>
+      <input type="range" min={600} max={2600} step={200} value={s.renderDistance}
+        onChange={(e) => set({ renderDistance: Number(e.target.value) })} />
+      <label className="row">Sound volume <b>{Math.round(s.volume * 100)}%</b></label>
+      <input type="range" min={0} max={1} step={0.05} value={s.volume}
+        onChange={(e) => { const v = Number(e.target.value); set({ volume: v }); sound.setVolume(v); }} />
+      <label className="row">Camera sensitivity <b>{s.cameraSensitivity.toFixed(1)}×</b></label>
+      <input type="range" min={0.4} max={2.2} step={0.1} value={s.cameraSensitivity}
+        onChange={(e) => set({ cameraSensitivity: Number(e.target.value) })} />
+      <p className="note">Shadow quality follows graphics quality. Low mode targets smooth 30 FPS on integrated graphics (1280×720 default).</p>
+    </div>
+  );
+}
+
+export function MainMenu({ mapSource }: { mapSource: string }) {
+  const [tab, setTab] = useState<'main' | 'vehicle' | 'map' | 'settings' | 'credits'>('main');
+  const s = useGameStore();
+  const start = () => {
+    sound.start(); sound.setVolume(s.volume);
+    if (playerRef.fuel <= 0) playerRef.resetRequested = true;
+    s.set({ screen: 'playing', gear: 'N' });
+  };
+  return (
+    <div className="overlay">
+      <div className="panel">
+        <div><span className="flagdot" /><span style={{ fontWeight: 800, letterSpacing: 2, color: '#9fe3ae' }}>BANGLADESH · DHAKA</span></div>
+        <h1 className="title" style={{ marginTop: 8 }}>DHAKA CITY<br /><em>DRIVING SIMULATOR</em></h1>
+        <p className="subtitle">Open-world driving through <b>Uttara</b> — Sectors 4, 6, 7, 9, 11, 13 &amp; 14, Jashimuddin Avenue and Sonargaon Janapath. Real street layout from OpenStreetMap.</p>
+
+        {tab === 'main' && (
+          <>
+            <button className="btn primary" onClick={start}>▶ Start Driving</button>
+            <button className="btn" onClick={() => setTab('vehicle')}>🚗 Vehicle Selection</button>
+            <button className="btn" onClick={() => setTab('map')}>🗺️ Map Selection</button>
+            <button className="btn" onClick={() => setTab('settings')}>⚙️ Settings</button>
+            <button className="btn ghost" onClick={() => setTab('credits')}>ℹ️ Credits &amp; Controls</button>
+            <div className="controls-grid">
+              <span><span className="kbd">W</span><span className="kbd">A</span><span className="kbd">S</span><span className="kbd">D</span></span><span>Drive / steer / brake-reverse</span>
+              <span><span className="kbd">Space</span></span><span>Handbrake</span>
+              <span><span className="kbd">C</span></span><span>Cockpit ⇄ chase camera</span>
+              <span><span className="kbd">H</span> <span className="kbd">R</span> <span className="kbd">Esc</span></span><span>Horn · reset car · pause</span>
+            </div>
+            <p className="note">Current vehicle: <b>{s.carName}</b> · Map: Uttara ({mapSource})</p>
+          </>
+        )}
+
+        {tab === 'vehicle' && (
+          <>
+            <h2 className="sec">Vehicle Selection</h2>
+            <div className="card active">
+              <b>{s.carName}</b>
+              <div style={{ fontSize: 13, color: '#bcd8bf', marginTop: 4 }}>1.5L sedan · automatic · top speed ≈ 137 km/h</div>
+              <div className="swatches">
+                {CAR_COLORS.map((c) => (
+                  <button key={c} className={`sw ${s.carColor === c ? 'sel' : ''}`} style={{ background: c }}
+                    onClick={() => s.set({ carColor: c, carName: CAR_NAMES[c] })} title={CAR_NAMES[c]} />
+                ))}
+              </div>
+              <div style={{ fontSize: 13 }}>{s.carName} — Dhaka registration style plate</div>
+            </div>
+            <button className="btn small" onClick={() => setTab('main')}>← Back</button>
+            <button className="btn small primary" onClick={start}>▶ Start Driving</button>
+          </>
+        )}
+
+        {tab === 'map' && (
+          <>
+            <h2 className="sec">Map Selection</h2>
+            <div className="card active">
+              <b>🗺️ Uttara, Dhaka — OpenStreetMap</b>
+              <div style={{ fontSize: 13, color: '#bcd8bf', marginTop: 5, lineHeight: 1.6 }}>
+                Sectors 4 · 6 · 7 · 9 · 11 · 13 · 14<br />Jashimuddin Avenue · Sonargaon Janapath<br />
+                <span style={{ fontSize: 12 }}>Source: {mapSource}</span>
+              </div>
+            </div>
+            <div className="card disabled"><b>Gulshan / Banani</b> — planned (Phase 2)</div>
+            <div className="card disabled"><b>Mirpur</b> — planned (Phase 2)</div>
+            <p className="note">Exact OSM geometry is produced by <span className="kbd">npm run extract:uttara</span> (Overpass API). The bundled map is an offline fallback of the same sector topology until extraction is run on a connected machine.</p>
+            <button className="btn small" onClick={() => setTab('main')}>← Back</button>
+            <button className="btn small primary" onClick={start}>▶ Start Driving</button>
+          </>
+        )}
+
+        {tab === 'settings' && (
+          <>
+            <h2 className="sec">Settings</h2>
+            <SettingsBody />
+            <button className="btn small" onClick={() => setTab('main')}>← Back</button>
+            <button className="btn small primary" onClick={start}>▶ Start Driving</button>
+          </>
+        )}
+
+        {tab === 'credits' && (
+          <>
+            <h2 className="sec">Credits</h2>
+            <p className="note" style={{ fontSize: 13.5 }}>
+              <b>Dhaka City Driving Simulator</b> — built with React 19, TypeScript, Three.js (React Three Fiber) and Rapier physics.<br /><br />
+              Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the <b>ODbL 1.0</b> licence. Road names, connectivity, one-way flags and building footprints are preserved from OSM when extracted with <span className="kbd">scripts/extract-uttara.mjs</span>.<br /><br />
+              Traffic includes cars, buses, CNG auto-rickshaws, cycle rickshaws and motorcycles. Traffic lights cycle NS/EW every 30 seconds.
+            </p>
+            <button className="btn small" onClick={() => setTab('main')}>← Back</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function PauseMenu({ mapSource }: { mapSource: string }) {
+  const [tab, setTab] = useState<'main' | 'settings'>('main');
+  const s = useGameStore();
+  return (
+    <div className="overlay" style={{ justifyContent: 'center', background: 'rgba(3,16,11,.72)' }}>
+      <div className="panel center" style={{ marginLeft: 0 }}>
+        <h2 className="sec">⏸ Paused</h2>
+        {tab === 'main' ? (
+          <>
+            <button className="btn primary" onClick={() => s.set({ screen: 'playing' })}>▶ Resume Driving</button>
+            <button className="btn" onClick={() => s.set({ cameraMode: s.cameraMode === 'first' ? 'third' : 'first' })}>
+              🎥 Camera: {s.cameraMode === 'first' ? 'Cockpit view' : 'Chase view'} (C)
+            </button>
+            <button className="btn" onClick={() => { playerRef.resetRequested = true; s.set({ screen: 'playing' }); }}>↺ Reset Vehicle (refuels)</button>
+            <button className="btn" onClick={() => setTab('settings')}>⚙️ Settings</button>
+            <button className="btn ghost" onClick={() => s.set({ screen: 'menu' })}>🏠 Quit to Main Menu</button>
+            <p className="note">Map: Uttara, Dhaka — {mapSource}<br />© OpenStreetMap contributors · ODbL 1.0</p>
+          </>
+        ) : (
+          <>
+            <h2 className="sec">Settings</h2>
+            <SettingsBody />
+            <button className="btn small" onClick={() => setTab('main')}>← Back</button>
+            <button className="btn small primary" onClick={() => s.set({ screen: 'playing' })}>▶ Resume</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

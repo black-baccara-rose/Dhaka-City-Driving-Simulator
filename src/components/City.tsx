@@ -1,0 +1,253 @@
+import { useLayoutEffect, useMemo, useRef } from 'react';
+import * as THREE from 'three';
+import { useFrame } from '@react-three/fiber';
+import type { UttaraNetwork } from '../maps/types';
+import { signalState, axisOf } from '../maps/signals';
+import { mulberry32 } from '../maps/fallbackNetwork';
+
+function facadeTexture() {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 256;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#d9cfbb'; g.fillRect(0, 0, 128, 256);
+  const rnd = mulberry32(7);
+  for (let y = 10; y < 246; y += 22) for (let x = 8; x < 118; x += 20) {
+    const lit = rnd() < 0.18;
+    g.fillStyle = lit ? '#ffd98a' : rnd() < 0.5 ? '#33414e' : '#46586a';
+    g.fillRect(x, y, 12, 14);
+    g.strokeStyle = 'rgba(0,0,0,0.25)'; g.strokeRect(x, y, 12, 14);
+  }
+  g.fillStyle = 'rgba(90,70,50,0.55)'; g.fillRect(0, 238, 128, 18);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const dummy = new THREE.Object3D();
+function setInst(mesh: THREE.InstancedMesh | null, i: number, x: number, y: number, z: number, ry: number, sx: number, sy: number, sz: number) {
+  if (!mesh) return;
+  dummy.position.set(x, y, z); dummy.rotation.set(0, ry, 0); dummy.scale.set(sx, sy, sz);
+  dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
+}
+
+export default function City({ network }: { network: UttaraNetwork }) {
+  const roadRef = useRef<THREE.InstancedMesh>(null);
+  const walkRef = useRef<THREE.InstancedMesh>(null);
+  const dashRef = useRef<THREE.InstancedMesh>(null);
+  const bldRef = useRef<THREE.InstancedMesh>(null);
+  const roofRef = useRef<THREE.InstancedMesh>(null);
+  const awnRef = useRef<THREE.InstancedMesh>(null);
+  const trunkRef = useRef<THREE.InstancedMesh>(null);
+  const canopyRef = useRef<THREE.InstancedMesh>(null);
+  const poleRef = useRef<THREE.InstancedMesh>(null);
+  const lampHeadRef = useRef<THREE.InstancedMesh>(null);
+  const sigPoleRef = useRef<THREE.InstancedMesh>(null);
+  const sigBoxRef = useRef<THREE.InstancedMesh>(null);
+  const lampR = useRef<THREE.InstancedMesh>(null);
+  const lampY = useRef<THREE.InstancedMesh>(null);
+  const lampG = useRef<THREE.InstancedMesh>(null);
+  const sigTimer = useRef(0);
+
+  const data = useMemo(() => {
+    const flat = new THREE.PlaneGeometry(1, 1); flat.rotateX(-Math.PI / 2);
+    const rnd = mulberry32(99);
+    const treePts: { x: number; z: number; s: number }[] = [];
+    const lampPts: { x: number; z: number }[] = [];
+    const dashPts: { x: number; z: number; ry: number }[] = [];
+    for (const e of network.edges) {
+      const dx = e.bx - e.ax, dz = e.bz - e.az;
+      const len = Math.hypot(dx, dz); if (len < 1) continue;
+      const ux = dx / len, uz = dz / len, rx = -uz, rz = ux;
+      const off = e.width / 2 + 3.4;
+      for (let d = 14; d < len - 10; d += 34) {
+        const t = d / len;
+        const treeSide = (Math.floor(d / 34) % 2 === 0 ? 1 : -1);
+        if (rnd() > 0.45) treePts.push({ x: e.ax + dx * t + rx * off * treeSide, z: e.az + dz * t + rz * off * treeSide, s: 0.8 + rnd() * 0.6 });
+      }
+      if (e.avenue) for (let d = 20; d < len - 12; d += 46) {
+        const t = d / len, side = Math.floor(d / 46) % 2 === 0 ? 1 : -1;
+        lampPts.push({ x: e.ax + dx * t + rx * (e.width / 2 + 1.7) * side, z: e.az + dz * t + rz * (e.width / 2 + 1.7) * side });
+      }
+      if (e.avenue) for (let d = 5; d < len - 4; d += 9) {
+        const t = d / len;
+        dashPts.push({ x: e.ax + dx * t, z: e.az + dz * t, ry: Math.atan2(dx, dz) });
+      }
+    }
+    // traffic-signal heads: two per signalized junction (NS-facing and EW-facing)
+    const signals: { x: number; z: number; axis: 'NS' | 'EW' }[] = [];
+    network.nodes.forEach((n) => {
+      if (!n.signal) return;
+      signals.push({ x: n.x + 9, z: n.z - 9, axis: 'NS' });
+      signals.push({ x: n.x - 9, z: n.z + 9, axis: 'EW' });
+    });
+    return { flat, treePts, lampPts, dashPts, signals };
+  }, [network]);
+
+  const facade = useMemo(() => facadeTexture(), []);
+
+  useLayoutEffect(() => {
+    network.edges.forEach((e, i) => {
+      const dx = e.bx - e.ax, dz = e.bz - e.az;
+      const len = Math.hypot(dx, dz); const ry = Math.atan2(dx, dz);
+      const mx = (e.ax + e.bx) / 2, mz = (e.az + e.bz) / 2;
+      setInst(roadRef.current, i, mx, 0.04, mz, ry, e.width, 1, len + e.width * 0.7);
+      const ux = dx / (len || 1), uz = dz / (len || 1), rx = -uz, rz = ux;
+      const wo = e.width / 2 + 1.15;
+      setInst(walkRef.current, i * 2, mx + rx * wo, 0.09, mz + rz * wo, ry, 2.3, 0.14, len);
+      setInst(walkRef.current, i * 2 + 1, mx - rx * wo, 0.09, mz - rz * wo, ry, 2.3, 0.14, len);
+    });
+    if (roadRef.current) roadRef.current.instanceMatrix.needsUpdate = true;
+    if (walkRef.current) walkRef.current.instanceMatrix.needsUpdate = true;
+
+    data.dashPts.forEach((d, i) => setInst(dashRef.current, i, d.x, 0.075, d.z, d.ry, 0.22, 1, 3.2));
+    if (dashRef.current) dashRef.current.instanceMatrix.needsUpdate = true;
+
+    const col = new THREE.Color();
+    network.buildings.forEach((b, i) => {
+      setInst(bldRef.current, i, b.x, 0, b.z, 0, b.w, b.h, b.d);
+      col.set(b.color).lerp(new THREE.Color('#ffffff'), 0.45);
+      bldRef.current?.setColorAt(i, col);
+      setInst(roofRef.current, i, b.x, b.h + 0.15, b.z, 0, b.w + 0.4, 0.3, b.d + 0.4);
+      setInst(awnRef.current, i, b.x, 2.6, b.z + b.d / 2 + 1.1, 0, b.w * 0.82, 0.12, 2.2);
+      col.set(['#c23b2a', '#1e7a34', '#2255a4', '#d8b93a', '#7a2a6d'][i % 5]);
+      awnRef.current?.setColorAt(i, col);
+    });
+    if (bldRef.current) { bldRef.current.instanceMatrix.needsUpdate = true; if (bldRef.current.instanceColor) bldRef.current.instanceColor.needsUpdate = true; }
+    if (roofRef.current) roofRef.current.instanceMatrix.needsUpdate = true;
+    if (awnRef.current) { awnRef.current.instanceMatrix.needsUpdate = true; if (awnRef.current.instanceColor) awnRef.current.instanceColor.needsUpdate = true; }
+
+    data.treePts.forEach((t, i) => {
+      setInst(trunkRef.current, i, t.x, 1.1 * t.s, t.z, 0, t.s, t.s, t.s);
+      setInst(canopyRef.current, i, t.x, 3.1 * t.s, t.z, i * 0.7, t.s * 1.7, t.s * 1.9, t.s * 1.7);
+      col.set(i % 3 === 0 ? '#3d6b2f' : '#4d7d38').offsetHSL(0, 0, (i % 5) * 0.012);
+      canopyRef.current?.setColorAt(i, col);
+    });
+    if (trunkRef.current) trunkRef.current.instanceMatrix.needsUpdate = true;
+    if (canopyRef.current) { canopyRef.current.instanceMatrix.needsUpdate = true; if (canopyRef.current.instanceColor) canopyRef.current.instanceColor.needsUpdate = true; }
+
+    data.lampPts.forEach((l, i) => {
+      setInst(poleRef.current, i, l.x, 2.75, l.z, 0, 1, 1, 1);
+      setInst(lampHeadRef.current, i, l.x, 5.5, l.z, 0, 1, 1, 1);
+    });
+    if (poleRef.current) poleRef.current.instanceMatrix.needsUpdate = true;
+    if (lampHeadRef.current) lampHeadRef.current.instanceMatrix.needsUpdate = true;
+
+    data.signals.forEach((s, i) => {
+      setInst(sigPoleRef.current, i, s.x, 2.1, s.z, 0, 1, 1, 1);
+      setInst(sigBoxRef.current, i, s.x, 4.15, s.z, 0, 1, 1, 1);
+      const offs = [[0, 0.34, 0.17], [0, 0, 0.17], [0, -0.34, 0.17]] as const;
+      // lamps offset toward junction centre
+      const lx = -Math.sign(s.x) * 0.0; void lx;
+      setInst(lampR.current, i, s.x, 4.15 + offs[0][1], s.z + 0.17, 0, 1, 1, 1);
+      setInst(lampY.current, i, s.x, 4.15 + offs[1][1], s.z + 0.17, 0, 1, 1, 1);
+      setInst(lampG.current, i, s.x, 4.15 + offs[2][1], s.z + 0.17, 0, 1, 1, 1);
+    });
+    [sigPoleRef, sigBoxRef, lampR, lampY, lampG].forEach((r) => { if (r.current) r.current.instanceMatrix.needsUpdate = true; });
+  }, [network, data]);
+
+  useFrame((state, dt) => {
+    sigTimer.current += dt;
+    if (sigTimer.current < 0.25) return;
+    sigTimer.current = 0;
+    const t = state.clock.elapsedTime;
+    const dim = new THREE.Color('#3a0d0d'), dimY = new THREE.Color('#3a3208'), dimG = new THREE.Color('#0d2b12');
+    const onR = new THREE.Color('#ff2a1a'), onY = new THREE.Color('#ffb400'), onG = new THREE.Color('#23e05a');
+    data.signals.forEach((s, i) => {
+      const st = signalState(s.axis, t);
+      lampR.current?.setColorAt(i, st === 'red' ? onR : dim);
+      lampY.current?.setColorAt(i, st === 'yellow' ? onY : dimY);
+      lampG.current?.setColorAt(i, st === 'green' ? onG : dimG);
+    });
+    [lampR, lampY, lampG].forEach((r) => { if (r.current?.instanceColor) r.current.instanceColor.needsUpdate = true; });
+  });
+
+  const b = network.bounds;
+  const cw = b.maxX - b.minX + 260, cd = b.maxZ - b.minZ + 260;
+  return (
+    <group>
+      {/* ground */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.05, 0]} receiveShadow>
+        <planeGeometry args={[6000, 6000]} />
+        <meshStandardMaterial color="#71806a" roughness={1} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[(b.minX + b.maxX) / 2, 0.005, (b.minZ + b.maxZ) / 2]} receiveShadow>
+        <planeGeometry args={[cw, cd]} />
+        <meshStandardMaterial color="#98957f" roughness={1} />
+      </mesh>
+
+      {/* roads (instanced) */}
+      <instancedMesh key={`r${network.edges.length}`} ref={roadRef} args={[data.flat, undefined, network.edges.length]} receiveShadow>
+        <meshStandardMaterial color="#33373c" roughness={0.95} />
+      </instancedMesh>
+      <instancedMesh key={`w${network.edges.length}`} ref={walkRef} args={[undefined, undefined, network.edges.length * 2]} receiveShadow>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#b3ac9c" roughness={1} />
+      </instancedMesh>
+      <instancedMesh key={`d${data.dashPts.length}`} ref={dashRef} args={[data.flat, undefined, Math.max(1, data.dashPts.length)]}>
+        <meshBasicMaterial color="#e8e4d2" />
+      </instancedMesh>
+
+      {/* buildings + roofs + shop awnings */}
+      <instancedMesh key={`b${network.buildings.length}`} ref={bldRef} args={[undefined, undefined, network.buildings.length]} castShadow receiveShadow>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial map={facade} roughness={0.85} />
+      </instancedMesh>
+      <instancedMesh key={`ro${network.buildings.length}`} ref={roofRef} args={[undefined, undefined, network.buildings.length]}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#6d675c" roughness={1} />
+      </instancedMesh>
+      <instancedMesh key={`aw${network.buildings.length}`} ref={awnRef} args={[undefined, undefined, network.buildings.length]}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial roughness={0.8} />
+      </instancedMesh>
+
+      {/* trees */}
+      <instancedMesh key={`t${data.treePts.length}`} ref={trunkRef} args={[undefined, undefined, Math.max(1, data.treePts.length)]} castShadow>
+        <cylinderGeometry args={[0.13, 0.2, 2.2, 6]} />
+        <meshStandardMaterial color="#6b4a2f" roughness={1} />
+      </instancedMesh>
+      <instancedMesh key={`c${data.treePts.length}`} ref={canopyRef} args={[undefined, undefined, Math.max(1, data.treePts.length)]} castShadow>
+        <icosahedronGeometry args={[1, 1]} />
+        <meshStandardMaterial roughness={1} flatShading />
+      </instancedMesh>
+
+      {/* street lights */}
+      <instancedMesh key={`p${data.lampPts.length}`} ref={poleRef} args={[undefined, undefined, Math.max(1, data.lampPts.length)]}>
+        <cylinderGeometry args={[0.07, 0.1, 5.5, 6]} />
+        <meshStandardMaterial color="#3c4147" metalness={0.6} roughness={0.5} />
+      </instancedMesh>
+      <instancedMesh key={`lh${data.lampPts.length}`} ref={lampHeadRef} args={[undefined, undefined, Math.max(1, data.lampPts.length)]}>
+        <sphereGeometry args={[0.17, 8, 6]} />
+        <meshBasicMaterial color="#ffeeb0" />
+      </instancedMesh>
+
+      {/* traffic signals */}
+      <instancedMesh key={`sp${data.signals.length}`} ref={sigPoleRef} args={[undefined, undefined, Math.max(1, data.signals.length)]}>
+        <cylinderGeometry args={[0.09, 0.12, 4.2, 8]} />
+        <meshStandardMaterial color="#22252a" metalness={0.6} roughness={0.45} />
+      </instancedMesh>
+      <instancedMesh key={`sb${data.signals.length}`} ref={sigBoxRef} args={[undefined, undefined, Math.max(1, data.signals.length)]}>
+        <boxGeometry args={[0.42, 1.15, 0.3]} />
+        <meshStandardMaterial color="#16181c" roughness={0.6} />
+      </instancedMesh>
+      {([lampR, lampY, lampG] as const).map((r, k) => (
+        <instancedMesh key={`sl${k}${data.signals.length}`} ref={r} args={[undefined, undefined, Math.max(1, data.signals.length)]}>
+          <sphereGeometry args={[0.11, 8, 8]} />
+          <meshBasicMaterial color="#ffffff" />
+        </instancedMesh>
+      ))}
+
+      {/* landmarks: small mosque with minaret near Sector 13 + water tower */}
+      <group position={[520, 0, -330]}>
+        <mesh position={[0, 5, 0]} castShadow><boxGeometry args={[22, 10, 16]} /><meshStandardMaterial color="#dfe6da" roughness={0.8} /></mesh>
+        <mesh position={[0, 11.5, 0]}><sphereGeometry args={[7, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2]} /><meshStandardMaterial color="#1e7a34" roughness={0.5} /></mesh>
+        <mesh position={[14, 11, 0]} castShadow><cylinderGeometry args={[1.1, 1.5, 22, 10]} /><meshStandardMaterial color="#dfe6da" /></mesh>
+        <mesh position={[14, 23, 0]}><coneGeometry args={[2, 4, 10]} /><meshStandardMaterial color="#1e7a34" /></mesh>
+      </group>
+      <group position={[-560, 0, 330]}>
+        <mesh position={[0, 12, 0]} castShadow><cylinderGeometry args={[0.9, 1.2, 24, 8]} /><meshStandardMaterial color="#8b9299" metalness={0.5} /></mesh>
+        <mesh position={[0, 27, 0]} castShadow><cylinderGeometry args={[6, 6, 6, 14]} /><meshStandardMaterial color="#a7b0b4" metalness={0.4} roughness={0.6} /></mesh>
+      </group>
+    </group>
+  );
+}
+export { axisOf };
