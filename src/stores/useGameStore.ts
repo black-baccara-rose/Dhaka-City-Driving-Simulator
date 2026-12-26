@@ -28,6 +28,7 @@ interface GameState {
   refuelling: boolean;
   towed: boolean;
   towEta: number; // seconds until the tow truck reaches the car (0 = none en route)
+  tollSec: number; // seconds remaining at the toll plaza (0 = none)
   fps: number;
   mapName: string;
   set: (p: Partial<GameState>) => void;
@@ -57,6 +58,7 @@ export const useGameStore = create<GameState>((set) => ({
   refuelling: false,
   towed: false,
   towEta: 0,
+  tollSec: 0,
   fps: 60,
   mapName: 'Uttara, Dhaka (OSM pipeline)',
   set: (p) => set(p),

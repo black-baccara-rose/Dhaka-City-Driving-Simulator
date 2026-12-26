@@ -1,4 +1,6 @@
-import type { UttaraNetwork, MapEdge, Building } from './types';
+import type { UttaraNetwork, MapEdge, Building, EdgeCls, TollPoint } from './types';
+
+export const DECK_Y = 6; // overbridge deck height in metres
 import { buildFallbackNetwork, placeBuildings } from './fallbackNetwork';
 import { latLonToLocal, keyOf } from '../utils/geo';
 
@@ -21,28 +23,89 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
   const edges: MapEdge[] = [];
   const adjacency = new Map<string, string[]>();
   let bounds = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  // spatial grid so deck/ramp feature endpoints can snap to the nearest
+  // existing node (joins the traced overbridge/ramps into the ground graph)
+  const grid = new Map<string, string[]>();
+  const cellOf = (x: number, z: number) => `${Math.floor(x / 30)},${Math.floor(z / 30)}`;
   const ensure = (x: number, z: number) => {
     const id = keyOf(x, z);
-    if (!nodes.has(id)) (nodes as Map<string, any>).set(id, { id, x, z, signal: false });
+    if (!nodes.has(id)) {
+      (nodes as Map<string, any>).set(id, { id, x, z, signal: false });
+      const k = cellOf(x, z);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k)!.push(id);
+    }
     bounds.minX = Math.min(bounds.minX, x); bounds.maxX = Math.max(bounds.maxX, x);
     bounds.minZ = Math.min(bounds.minZ, z); bounds.maxZ = Math.max(bounds.maxZ, z);
     return id;
   };
+  const snapTo = (x: number, z: number, r: number, excludeId?: string, allowSet?: Set<string>): string | null => {
+    if (r <= 0) return null;
+    const cx = Math.floor(x / 30), cz = Math.floor(z / 30), cr = Math.ceil(r / 30);
+    let best: string | null = null, bd = r;
+    for (let i = cx - cr; i <= cx + cr; i++) for (let j = cz - cr; j <= cz + cr; j++) {
+      for (const id of grid.get(`${i},${j}`) ?? []) {
+        if (id === excludeId || (allowSet && !allowSet.has(id))) continue;
+        const n = (nodes as Map<string, any>).get(id);
+        const d = Math.hypot(n.x - x, n.z - z);
+        if (d < bd) { bd = d; best = id; }
+      }
+    }
+    return best;
+  };
+  // pass 1: create every exact vertex node first, so endpoint snapping in
+  // pass 2 is order-independent (the same coordinate always snaps the same way).
+  // Also record which nodes touch deck / ground edges so snapping can be
+  // class-restricted (deck endpoints only join the deck, ramp endpoints only
+  // join deck-or-ground anchors — never stray ramp-internal vertices).
+  const deckTouchNodes = new Set<string>(), groundTouchNodes = new Set<string>();
+  for (const f of features) {
+    const coords: number[][] = f.geometry?.coordinates ?? [];
+    if (coords.length < 2) continue;
+    const ppts = coords.map(([lon, lat]) => latLonToLocal(lat, lon));
+    for (const p of ppts) ensure(p.x, p.z);
+    const felev = (f.properties ?? {}).elev;
+    const touchSet = felev === 'deck' ? deckTouchNodes : felev === 'ramp' ? null : groundTouchNodes;
+    if (touchSet) for (const p of ppts) touchSet.add(keyOf(p.x, p.z));
+  }
+  const anchorNodes = new Set<string>([...deckTouchNodes, ...groundTouchNodes]);
   let id = 0;
   for (const f of features) {
     const coords: number[][] = f.geometry?.coordinates ?? [];
     if (coords.length < 2) continue;
     const pts = coords.map(([lon, lat]) => latLonToLocal(lat, lon));
     const props = f.properties ?? {};
-    const width = widthFor(props.highway ?? 'residential');
+    const elev: 'deck' | 'ramp' | 'ground' = props.elev === 'deck' || props.elev === 'ramp' ? props.elev : 'ground';
+    let width = widthFor(props.highway ?? 'residential');
+    if (elev === 'deck') width = 12; else if (elev === 'ramp') width = 10;
+    const cls: EdgeCls = elev !== 'ground' ? elev : (width >= 11 ? 'main' : 'branch');
+    const snapR = Number(props.snap) || 0;
     const oneway = props.oneway === 'yes' || props.oneway === 'true';
     const onewayRev = props.oneway === '-1';
+    const at = (i: number) => {
+      const p = pts[i];
+      const ownId = keyOf(p.x, p.z);
+      if (snapR > 0 && (i === 0 || i === pts.length - 1)) {
+        const allow = cls === 'deck' ? deckTouchNodes : cls === 'ramp' ? anchorNodes : undefined;
+        const s = snapTo(p.x, p.z, snapR, ownId, allow);
+        if (s) return s;
+      }
+      return ownId;
+    };
     for (let i = 0; i < pts.length - 1; i++) {
-      const a = ensure(pts[i].x, pts[i].z), b = ensure(pts[i + 1].x, pts[i + 1].z);
+      const a = at(i), b = at(i + 1);
       if (a === b) continue;
+      const yEnd = cls === 'deck' ? DECK_Y : 0;
+      // edge geometry uses the NODE coordinates (not the raw feature points):
+      // when an endpoint snapped to a nearby junction node, the segment now
+      // stretches all the way to that node instead of leaving a visible gap
+      // in the road ribbon at the junction mouth.
+      const nodeA = (nodes as Map<string, any>).get(a);
+      const nodeB = (nodes as Map<string, any>).get(b);
       edges.push({
-        id: id++, a, b, ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z,
+        id: id++, a, b, ax: nodeA.x, az: nodeA.z, bx: nodeB.x, bz: nodeB.z,
         width, name: props.name ?? 'Uttara road', oneway, avenue: width >= 11,
+        cls, yA: yEnd, yB: yEnd,
       });
       if (!adjacency.has(a)) adjacency.set(a, []);
       if (!adjacency.has(b)) adjacency.set(b, []);
@@ -52,6 +115,373 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
     }
   }
   if (edges.length < 10) return null;
+  // ---- ramp heights: interpolate 0..DECK_Y along each ramp component by
+  // graph distance to its ground anchors vs its deck anchors ----
+  const deckTouch = new Set<string>(), groundTouch = new Set<string>();
+  for (const e of edges) {
+    if (e.cls === 'deck') { deckTouch.add(e.a); deckTouch.add(e.b); }
+    else if (e.cls === 'main' || e.cls === 'branch') { groundTouch.add(e.a); groundTouch.add(e.b); }
+  }
+  // Remove degenerate micro ramp edges: traced green pixels snapped across a
+  // junction can leave 1-3 m segments directly joining a deck anchor (6 m) to
+  // a ground anchor (0 m) — a near-vertical wall of road the car jerks over.
+  // A real ramp needs run-up, so drop anchor-to-anchor ramp edges < 12 m
+  // (from both the edge list and the routing adjacency).
+  const edgeLenOf = (e: MapEdge) => Math.hypot(e.bx - e.ax, e.bz - e.az);
+  const oppositeAnchors = (e: MapEdge) =>
+    (deckTouch.has(e.a) && groundTouch.has(e.b)) || (groundTouch.has(e.a) && deckTouch.has(e.b));
+  const removeRampEdgeAt = (i: number) => {
+    const e = edges[i];
+    edges.splice(i, 1);
+    for (const [u, v] of [[e.a, e.b], [e.b, e.a]] as const) {
+      const arr = adjacency.get(u); if (!arr) continue;
+      const ix = arr.indexOf(v); if (ix >= 0) arr.splice(ix, 1);
+    }
+  };
+  for (let i = edges.length - 1; i >= 0; i--) {
+    const e = edges[i];
+    if (e.cls !== 'ramp' || edgeLenOf(e) >= 12 || !oppositeAnchors(e)) continue;
+    removeRampEdgeAt(i);
+  }
+  // Longer anchor-to-anchor shortcuts (< 40 m: a 6 m climb at sensible grade
+  // needs more run than that) are dropped too — but only when the ramp graph
+  // stays connected without them. A shortcut that is the ONLY join between
+  // the deck and its ramp (short green connectors where the paint changes
+  // colour right at the junction) is kept despite its steeper grade.
+  {
+    const adj2 = new Map<string, string[]>();
+    const add2 = (u: string, v: string) => {
+      if (!adj2.has(u)) adj2.set(u, []);
+      adj2.get(u)!.push(v);
+    };
+    for (const e of edges) {
+      if (e.cls !== 'ramp' || (edgeLenOf(e) < 40 && oppositeAnchors(e))) continue;
+      add2(e.a, e.b); add2(e.b, e.a);
+    }
+    const compId = new Map<string, number>();
+    let cid = 0;
+    adj2.forEach((_v, n) => {
+      if (compId.has(n)) return;
+      const stack = [n];
+      compId.set(n, cid);
+      while (stack.length) {
+        const u = stack.pop()!;
+        for (const w of adj2.get(u) ?? []) {
+          if (!compId.has(w)) { compId.set(w, cid); stack.push(w); }
+        }
+      }
+      cid++;
+    });
+    for (let i = edges.length - 1; i >= 0; i--) {
+      const e = edges[i];
+      if (e.cls !== 'ramp' || edgeLenOf(e) >= 40 || !oppositeAnchors(e)) continue;
+      if (compId.get(e.a) !== undefined && compId.get(e.a) === compId.get(e.b)) removeRampEdgeAt(i);
+    }
+  }
+  // Prune micro deck splinters: junction paint blobs traced as a few metres
+  // of disconnected deck (floating slabs). Components of <= 2 nodes and
+  // < 10 m total length are dropped from edges + adjacency.
+  {
+    const dAdj = new Map<string, string[]>();
+    for (const e of edges) if (e.cls === 'deck') {
+      if (!dAdj.has(e.a)) dAdj.set(e.a, []);
+      if (!dAdj.has(e.b)) dAdj.set(e.b, []);
+      dAdj.get(e.a)!.push(e.b); dAdj.get(e.b)!.push(e.a);
+    }
+    const seenD = new Set<string>();
+    const drop = new Set<MapEdge>();
+    dAdj.forEach((_v, n0) => {
+      if (seenD.has(n0)) return;
+      const stack = [n0]; seenD.add(n0);
+      const members: string[] = []; let totalLen = 0;
+      while (stack.length) {
+        const u = stack.pop()!; members.push(u);
+        for (const w of dAdj.get(u) ?? []) if (!seenD.has(w)) { seenD.add(w); stack.push(w); }
+      }
+      if (members.length > 2) return;
+      const ms = new Set(members);
+      const mine: MapEdge[] = [];
+      for (const e of edges) if (e.cls === 'deck' && ms.has(e.a) && ms.has(e.b)) { totalLen += Math.hypot(e.bx - e.ax, e.bz - e.az); mine.push(e); }
+      if (totalLen >= 10) return; // a real (if short) deck piece — keep it
+      for (const e of mine) drop.add(e);
+    });
+    if (drop.size) {
+      for (let i = edges.length - 1; i >= 0; i--) if (drop.has(edges[i])) edges.splice(i, 1);
+      drop.forEach((e) => {
+        for (const [u, v] of [[e.a, e.b], [e.b, e.a]] as const) {
+          const arr = adjacency.get(u); if (!arr) continue;
+          const ix = arr.indexOf(v); if (ix >= 0) arr.splice(ix, 1);
+        }
+      });
+    }
+  }
+  // Stitch dangling deck tips across paint gaps: where the yellow line is
+  // overdrawn by other colours the skeleton trace breaks, leaving a visible
+  // gap in the deck ribbon (and a graph component traffic cannot reach).
+  // Connect nearest degree-1 tips of separate deck components (<= 130 m)
+  // with a straight deck edge between the canonical junction nodes.
+  {
+    const deckAdj = new Map<string, string[]>();
+    const dAdd = (u: string, v: string) => {
+      if (!deckAdj.has(u)) deckAdj.set(u, []);
+      deckAdj.get(u)!.push(v);
+    };
+    for (const e of edges) if (e.cls === 'deck') { dAdd(e.a, e.b); dAdd(e.b, e.a); }
+    const compOf = new Map<string, number>();
+    let nc = 0;
+    deckAdj.forEach((_v, n) => {
+      if (compOf.has(n)) return;
+      const stack = [n];
+      compOf.set(n, nc);
+      while (stack.length) {
+        const u = stack.pop()!;
+        for (const w of deckAdj.get(u) ?? []) {
+          if (!compOf.has(w)) { compOf.set(w, nc); stack.push(w); }
+        }
+      }
+      nc++;
+    });
+    if (nc > 1) {
+      const tips: { id: string; c: number }[] = [];
+      deckAdj.forEach((ns, n) => {
+        if (ns.length === 1) tips.push({ id: n, c: compOf.get(n)! });
+      });
+      const usedTips = new Set<string>();
+      const joins: [string, string][] = [];
+      for (const t of tips) {
+        if (usedTips.has(t.id)) continue;
+        const nt = (nodes as Map<string, any>).get(t.id);
+        let bestId: string | null = null, bestD = 130;
+        for (const o of tips) {
+          if (o.c === t.c || usedTips.has(o.id)) continue;
+          const no = (nodes as Map<string, any>).get(o.id);
+          const d = Math.hypot(nt.x - no.x, nt.z - no.z);
+          if (d < bestD) { bestD = d; bestId = o.id; }
+        }
+        if (bestId) { joins.push([t.id, bestId]); usedTips.add(t.id); usedTips.add(bestId); }
+      }
+      for (const [u, v] of joins) {
+        const nu = (nodes as Map<string, any>).get(u), nv = (nodes as Map<string, any>).get(v);
+        edges.push({
+          id: edges.length, a: u, b: v, ax: nu.x, az: nu.z, bx: nv.x, bz: nv.z,
+          width: 12, name: 'Overbridge', oneway: false, avenue: true,
+          cls: 'deck', yA: DECK_Y, yB: DECK_Y,
+        });
+        if (!adjacency.has(u)) adjacency.set(u, []);
+        if (!adjacency.has(v)) adjacency.set(v, []);
+        adjacency.get(u)!.push(v);
+        adjacency.get(v)!.push(u);
+      }
+    }
+  }
+  // Stitch small disconnected GROUND fragments into the main network: where
+  // the paint is redrawn (or the elevated line overdraws a surface road) the
+  // traced centre-lines break into orphan pieces — visible roads that graph
+  // logic (traffic routing) can never reach. Repeatedly join the nearest
+  // endpoint (of a small component) to a node of another component (<= 150 m).
+  {
+    const isGround = (c: EdgeCls) => c === 'main' || c === 'branch';
+    for (let round = 0; round < 60; round++) {
+      const gAdj = new Map<string, string[]>();
+      const gEdgeOf = new Map<string, MapEdge>();
+      for (const e of edges) {
+        if (!isGround(e.cls)) continue;
+        if (!gAdj.has(e.a)) gAdj.set(e.a, []);
+        if (!gAdj.has(e.b)) gAdj.set(e.b, []);
+        gAdj.get(e.a)!.push(e.b); gAdj.get(e.b)!.push(e.a);
+        if (!gEdgeOf.has(e.a)) gEdgeOf.set(e.a, e);
+        if (!gEdgeOf.has(e.b)) gEdgeOf.set(e.b, e);
+      }
+      const compOf = new Map<string, number>();
+      const compNodes = new Map<number, string[]>();
+      let nc = 0;
+      gAdj.forEach((_v, n) => {
+        if (compOf.has(n)) return;
+        const stack = [n]; compOf.set(n, nc);
+        const members: string[] = [];
+        while (stack.length) {
+          const u = stack.pop()!; members.push(u);
+          for (const w of gAdj.get(u) ?? []) if (!compOf.has(w)) { compOf.set(w, nc); stack.push(w); }
+        }
+        compNodes.set(nc, members);
+        nc++;
+      });
+      if (nc <= 1) break;
+      // sources: endpoints of small components only (the main network's own
+      // cul-de-sac ends never initiate a weld); targets: any node elsewhere.
+      const srcEnds: { id: string; c: number }[] = [];
+      compNodes.forEach((ns, c) => {
+        if (ns.length > 400) return;
+        const deg1 = ns.filter((n) => (gAdj.get(n) ?? []).length === 1);
+        for (const n of deg1.length ? deg1 : ns) srcEnds.push({ id: n, c });
+      });
+      let bestPair: [string, string] | null = null, bestD = 230;
+      for (const en of srcEnds) {
+        const ne = (nodes as Map<string, any>).get(en.id);
+        compNodes.forEach((ns, c) => {
+          if (c === en.c) return;
+          for (const m of ns) {
+            const nm = (nodes as Map<string, any>).get(m);
+            const d = Math.hypot(ne.x - nm.x, ne.z - nm.z);
+            if (d < bestD) { bestD = d; bestPair = [en.id, m]; }
+          }
+        });
+      }
+      if (!bestPair) break;
+      const [u, v] = bestPair as [string, string];
+      const tmpl = gEdgeOf.get(u) ?? gEdgeOf.get(v);
+      const nu = (nodes as Map<string, any>).get(u), nv = (nodes as Map<string, any>).get(v);
+      edges.push({
+        id: edges.length, a: u, b: v, ax: nu.x, az: nu.z, bx: nv.x, bz: nv.z,
+        width: tmpl?.width ?? 10, name: tmpl?.name ?? 'Uttara road', oneway: false,
+        avenue: (tmpl?.width ?? 10) >= 11, cls: tmpl?.cls ?? 'branch', yA: 0, yB: 0,
+      });
+      if (!adjacency.has(u)) adjacency.set(u, []);
+      if (!adjacency.has(v)) adjacency.set(v, []);
+      adjacency.get(u)!.push(v); adjacency.get(v)!.push(u);
+    }
+  }
+  const rampAdj = new Map<string, { to: string; len: number }[]>();
+  for (const e of edges) {
+    if (e.cls !== 'ramp') continue;
+    const len = Math.hypot(e.bx - e.ax, e.bz - e.az);
+    if (!rampAdj.has(e.a)) rampAdj.set(e.a, []);
+    if (!rampAdj.has(e.b)) rampAdj.set(e.b, []);
+    rampAdj.get(e.a)!.push({ to: e.b, len });
+    rampAdj.get(e.b)!.push({ to: e.a, len });
+  }
+  const dijkstra = (sources: Set<string>) => {
+    const dist = new Map<string, number>();
+    const pq: [number, string][] = [];
+    sources.forEach((s) => { dist.set(s, 0); pq.push([0, s]); });
+    while (pq.length) {
+      let bi = 0;
+      for (let i = 1; i < pq.length; i++) if (pq[i][0] < pq[bi][0]) bi = i;
+      const [d, u] = pq.splice(bi, 1)[0];
+      if (d > (dist.get(u) ?? Infinity)) continue;
+      for (const { to, len } of rampAdj.get(u) ?? []) {
+        const nd = d + len;
+        if (nd < (dist.get(to) ?? Infinity)) { dist.set(to, nd); pq.push([nd, to]); }
+      }
+    }
+    return dist;
+  };
+  const deckSources = new Set<string>(), groundSources = new Set<string>();
+  rampAdj.forEach((_v, n) => {
+    if (deckTouch.has(n)) deckSources.add(n);
+    if (groundTouch.has(n)) groundSources.add(n);
+  });
+  const distDeck = dijkstra(deckSources), distGround = dijkstra(groundSources);
+  const rampY = (n: string) => {
+    const dd = distDeck.get(n), dg = distGround.get(n);
+    if (dd === 0) return DECK_Y;
+    if (dg === 0) return 0;
+    if (dd === undefined && dg === undefined) return DECK_Y / 2;
+    if (dd === undefined) return 0;
+    if (dg === undefined) return DECK_Y;
+    return (DECK_Y * dg) / (dd + dg);
+  };
+  // Smooth the ramp profiles: neighbour-averaging (Laplace) iterations with
+  // the anchors held fixed replace the raw distance-ratio heights with a
+  // gentle, kink-free climb — no more zig-zag grades where ramp branches meet.
+  const rampHeight = new Map<string, number>();
+  rampAdj.forEach((_v, n) => rampHeight.set(n, rampY(n)));
+  const rampFixed = new Set<string>();
+  rampAdj.forEach((_v, n) => { if (distDeck.get(n) === 0 || distGround.get(n) === 0) rampFixed.add(n); });
+  for (let iter = 0; iter < 80; iter++) {
+    const next = new Map(rampHeight);
+    rampAdj.forEach((ns, n) => {
+      if (rampFixed.has(n) || !ns.length) return;
+      let sw = 0, sv = 0;
+      for (const { to, len } of ns) { const w = 1 / Math.max(0.5, len); sw += w; sv += w * (rampHeight.get(to) ?? 0); }
+      next.set(n, sv / sw);
+    });
+    rampHeight.clear(); next.forEach((v, k) => rampHeight.set(k, v));
+  }
+  for (const e of edges) if (e.cls === 'ramp') { e.yA = rampHeight.get(e.a) ?? e.yA; e.yB = rampHeight.get(e.b) ?? e.yB; }
+  // toll plaza in the MIDDLE of each ramp's green line: one toll per ramp
+  // component, at the node equidistant (along the ramp graph) from its
+  // ground anchor and its deck anchor — i.e. half-way up the climb (y ≈ 3 m).
+  const tolls: TollPoint[] = [];
+  const tollSeen = new Set<string>();
+  rampAdj.forEach((_v, n) => {
+    if (tollSeen.has(n)) return;
+    const comp: string[] = [];
+    const stack = [n];
+    tollSeen.add(n);
+    while (stack.length) {
+      const u = stack.pop()!;
+      comp.push(u);
+      for (const { to } of rampAdj.get(u) ?? []) {
+        if (!tollSeen.has(to)) { tollSeen.add(to); stack.push(to); }
+      }
+    }
+    // toll node: arc-length midpoint of the MAIN climb path (shortest ramp
+    // route from a ground anchor to a deck anchor) — the gate must sit on
+    // the line drivers actually take, middle of the green paint.
+    const gSrc = comp.filter((cn) => distGround.get(cn) === 0);
+    const dDst = new Set(comp.filter((cn) => distDeck.get(cn) === 0));
+    if (!gSrc.length || !dDst.size) return;
+    const distM = new Map<string, number>(), prevM = new Map<string, string>();
+    const pqM: [number, string][] = [];
+    for (const s0 of gSrc) { distM.set(s0, 0); pqM.push([0, s0]); }
+    let endNode: string | null = null;
+    while (pqM.length) {
+      let bi = 0;
+      for (let i = 1; i < pqM.length; i++) if (pqM[i][0] < pqM[bi][0]) bi = i;
+      const [d, u] = pqM.splice(bi, 1)[0];
+      if (d > (distM.get(u) ?? Infinity)) continue;
+      if (dDst.has(u) && d > 0) { endNode = u; break; }
+      for (const { to, len } of rampAdj.get(u) ?? []) {
+        const nd = d + len;
+        if (nd < (distM.get(to) ?? Infinity)) { distM.set(to, nd); prevM.set(to, u); pqM.push([nd, to]); }
+      }
+    }
+    if (!endNode) return; // ramp fragment without a full climb: no toll
+    const pathNodes: string[] = [];
+    let curN: string | undefined = endNode;
+    while (curN) { pathNodes.push(curN); curN = prevM.get(curN); }
+    pathNodes.reverse();
+    let totalPath = 0;
+    const segLens: number[] = [];
+    for (let i = 0; i < pathNodes.length - 1; i++) {
+      let L = 0;
+      for (const { to, len } of rampAdj.get(pathNodes[i]) ?? []) if (to === pathNodes[i + 1]) L = len;
+      segLens.push(L);
+      totalPath += L;
+    }
+    // toll point: arc-length midpoint ON the path, interpolated along the
+    // containing segment (position + height), so even a short direct
+    // anchor-to-anchor connector gets its gate mid-segment at ~3 m elevation
+    // instead of landing on an endpoint node.
+    let tollX = 0, tollZ = 0, tollY = DECK_Y / 2, tollRy = 0;
+    {
+      let acc2 = 0, placedT = false;
+      for (let i = 0; i < segLens.length; i++) {
+        const L = segLens[i];
+        if (!placedT && acc2 + L >= totalPath / 2) {
+          const t = L > 0 ? (totalPath / 2 - acc2) / L : 0;
+          const na = (nodes as Map<string, any>).get(pathNodes[i]);
+          const nb = (nodes as Map<string, any>).get(pathNodes[i + 1]);
+          tollX = na.x + (nb.x - na.x) * t;
+          tollZ = na.z + (nb.z - na.z) * t;
+          const ha = rampHeight.get(pathNodes[i]) ?? 0;
+          const hb = rampHeight.get(pathNodes[i + 1]) ?? DECK_Y;
+          tollY = ha + (hb - ha) * t;
+          tollRy = Math.atan2(nb.x - na.x, nb.z - na.z);
+          placedT = true;
+          break;
+        }
+        acc2 += L;
+      }
+      if (!placedT && pathNodes.length) {
+        const nn = (nodes as Map<string, any>).get(pathNodes[pathNodes.length - 1]);
+        tollX = nn.x; tollZ = nn.z;
+        tollY = rampHeight.get(pathNodes[pathNodes.length - 1]) ?? DECK_Y / 2;
+      }
+    }
+    tolls.push({ x: tollX, z: tollZ, y: tollY, ry: tollRy });
+  });
   // Signalize only major junctions: degree >= 3 with at least two avenue-class
   // roads meeting, spaced at least 180 m apart (the digitized PNG network has a
   // junction every ~45 m in the sectors, so signalling all of them would jam traffic).
@@ -64,7 +494,7 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
   const candidates: { id: string; x: number; z: number; score: number }[] = [];
   adjacency.forEach((ns, nodeId) => {
     const av = avenueCount.get(nodeId) ?? 0;
-    if (ns.length >= 3 && av >= 2) {
+    if (ns.length >= 3 && av >= 2 && groundTouch.has(nodeId)) { // no signals floating on the pure deck
       const n = (nodes as Map<string, any>).get(nodeId);
       const interior = n.x > bounds.minX + 80 && n.x < bounds.maxX - 80 && n.z > bounds.minZ + 80 && n.z < bounds.maxZ - 80;
       if (interior) candidates.push({ id: nodeId, x: n.x, z: n.z, score: av });
@@ -79,9 +509,9 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
     chosen.push(c);
   }
   const net: UttaraNetwork = {
-    nodes: nodes as UttaraNetwork['nodes'], edges, adjacency, buildings: [],
+    nodes: nodes as UttaraNetwork['nodes'], edges, adjacency, buildings: [], tolls,
     bounds: { minX: bounds.minX, maxX: bounds.maxX, minZ: bounds.minZ, maxZ: bounds.maxZ },
-    source: 'Digitized from supplied road_network.png (public/maps/uttara/roads.geojson)',
+    source: 'Digitized from road_network.png, classified by road_network-2.png: red = main roads, black = branch roads, yellow = overbridge (deck), green = ramps (public/maps/uttara/roads.geojson)',
   };
   return net;
 }

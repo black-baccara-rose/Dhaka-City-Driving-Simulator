@@ -71,6 +71,7 @@ export function buildFallbackNetwork(): UttaraNetwork {
       id: id++, a, b, ax, az, bx, bz,
       width: avenue ? (vertical && az === -180 ? 14 : 12) : 7.5,
       name: vertical ? vName(ax) : hName(az), oneway: false, avenue,
+      cls: avenue ? 'main' : 'branch', yA: 0, yB: 0,
     });
     if (!adjacency.has(a)) adjacency.set(a, []);
     if (!adjacency.has(b)) adjacency.set(b, []);
@@ -79,7 +80,7 @@ export function buildFallbackNetwork(): UttaraNetwork {
   for (const z of zs) for (let i = 0; i < xs.length - 1; i++) link(xs[i], z, xs[i + 1], z, false);
   for (const x of xs) for (let i = 0; i < zs.length - 1; i++) link(x, zs[i], x, zs[i + 1], true);
   const net: UttaraNetwork = {
-    nodes: nodes as UttaraNetwork['nodes'], edges, adjacency, buildings: [],
+    nodes: nodes as UttaraNetwork['nodes'], edges, adjacency, buildings: [], tolls: [],
     bounds: { minX: -720, maxX: 720, minZ: -540, maxZ: 540 },
     source: 'Bundled fallback sector-grid (replace via scripts/extract-uttara.mjs)',
   };

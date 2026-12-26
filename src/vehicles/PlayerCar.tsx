@@ -7,6 +7,7 @@ import { input } from '../systems/input';
 import { sound } from '../systems/sound';
 import { useGameStore } from '../stores/useGameStore';
 import { SPAWN as SPAWN_POS } from '../utils/geo';
+import { groundHeightAt, groundSlopeAt } from '../utils/groundHeight';
 import { createSedanGeometries, Sedan, DetailedWheel, makeClusterTexture, makeTouchscreenTexture, makeLogoTexture } from './carModel';
 import { getFuelStations } from '../components/fuelStationData';
 
@@ -29,6 +30,10 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const fpsAcc = useRef({ frames: 0, time: 0 });
   const crashCooldown = useRef(0);
   const wasEngineOn = useRef(true);
+  const prevGroundY = useRef(0);
+  const tollCooldown = useRef(0);
+  const tollTarget = useRef<{ x: number; z: number } | null>(null); // gate the car is stopping at
+  const slopeSmooth = useRef(0); // smoothed road slope under the car (rad, + = climbing)
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
   const geometries = useMemo(() => createSedanGeometries(), []);
@@ -36,6 +41,30 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const screenTex = useMemo(() => makeTouchscreenTexture(), []);
   const logoTex = useMemo(() => makeLogoTexture(), []);
   const fuelStations = useMemo(() => getFuelStations(network), [network]);
+  // elevated edges + node info for parapet-rail collision on the overbridge
+  const elev = useMemo(() => {
+    const list = network.edges
+      .filter((e) => e.cls === 'deck' || e.cls === 'ramp')
+      .map((e) => {
+        const dx = e.bx - e.ax, dz = e.bz - e.az, len = Math.hypot(dx, dz);
+        return { e, dx, dz, len, len2: dx * dx + dz * dz || 1e-6, hw: e.width / 2 };
+      })
+      .filter((x) => x.len > 0.5);
+    const nodes = new Map<string, { x: number; z: number; limit: number; deg: number; sealed: boolean }>();
+    for (const { e, hw } of list) {
+      for (const [nid, x, z] of [[e.a, e.ax, e.az], [e.b, e.bx, e.bz]] as const) {
+        const nn = network.nodes.get(nid);
+        const n = nodes.get(nid) ?? { x: nn?.x ?? x, z: nn?.z ?? z, limit: 0, deg: 0, sealed: false };
+        n.limit = Math.max(n.limit, hw - 1.35); n.deg++; nodes.set(nid, n);
+      }
+    }
+    // sealed = dead-end deck terminus (no ramp/ground continuation): the
+    // railing gets a wall across the end so the car can't drive off into air
+    const groundTouchN = new Set<string>();
+    for (const e of network.edges) if (e.cls === 'main' || e.cls === 'branch') { groundTouchN.add(e.a); groundTouchN.add(e.b); }
+    nodes.forEach((n, nid) => { if (n.deg === 1 && !groundTouchN.has(nid)) n.sealed = true; });
+    return { list, nodes };
+  }, [network]);
   const smokeRefs = useRef<(THREE.Sprite | null)[]>([]);
   const smokeState = useRef(Array.from({ length: 18 }, () => ({ age: Math.random() * 1.6, life: 1 + Math.random() * 0.9, vx: 0, vy: 0, vz: 0 })));
   const smokeTex = useMemo(() => {
@@ -58,14 +87,16 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08; p.tollTimer = 0; prevGroundY.current = 0; slopeSmooth.current = 0; tollTarget.current = null;
     }
 
-    const accelIn = playing && !p.towed && input.accel();
-    const brakeIn = playing && !p.towed && input.brake();
-    const leftIn = playing && !p.towed && input.left();
-    const rightIn = playing && !p.towed && input.right();
-    const hand = playing && !p.towed && input.handbrake();
+    let accelIn = playing && !p.towed && input.accel();
+    let brakeIn = playing && !p.towed && input.brake();
+    let leftIn = playing && !p.towed && input.left();
+    let rightIn = playing && !p.towed && input.right();
+    let hand = playing && !p.towed && input.handbrake();
+    // toll plaza: controls frozen while the barrier countdown runs
+    if (playing && p.tollTimer > 0) { p.tollTimer -= dt; accelIn = brakeIn = leftIn = rightIn = hand = false; }
     p.throttle = accelIn ? 1 : 0;
     p.braking = brakeIn || hand;
 
@@ -128,6 +159,31 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       const dec = 13 * dt;
       p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
     }
+    if (p.tollTimer > 0) { // held at the toll barrier: roll to a stop AT the gate
+      const tg = tollTarget.current;
+      let usedProfile = false;
+      if (tg) {
+        // stop on ALONG-TRACK distance so the gate catches the car wherever
+        // in the lane it is (not just near the centreline)
+        const along = (tg.x - p.pos.x) * Math.sin(p.heading) + (tg.z - p.pos.z) * Math.cos(p.heading);
+        if (along > 0 && p.speed > 0) {
+          if (along <= 3.2) { p.speed = 0; usedProfile = true; } // arrived: full stop at the gate
+          else {
+            const hold = (along - 3.2) * 2.2; // ease off so the car stops ~3 m before the gate
+            if (p.speed > hold) p.speed = Math.max(hold, p.speed - 26 * dt);
+            usedProfile = true;
+          }
+        }
+      }
+      if (!usedProfile) {
+        const dec = 16 * dt;
+        p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
+      }
+    }
+    // ramp gravity: climbing scrubs a little speed, descending gains a little
+    if (p.tollTimer <= 0 && Math.abs(slopeSmooth.current) > 0.008 && (Math.abs(p.speed) > 0.4 || accelIn)) {
+      p.speed -= Math.sin(slopeSmooth.current) * 5.2 * dt;
+    }
     // drag + rolling resistance
     p.speed -= p.speed * (accelIn ? 0.06 : 0.32) * dt; // low drag at full throttle so the car reaches its 120 km/h limit; engine braking when coasting
     if (!accelIn && !brakeIn && Math.abs(p.speed) < 0.6) p.speed *= Math.pow(0.02, dt);
@@ -182,6 +238,85 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     } // end collision block (skipped while towed)
 
+    // --- elevation: ride the deck/ramps; parapet railings keep the car on
+    // the bridge; toll plaza when changing level ---
+    let slopePitch = slopeSmooth.current;
+    if (!p.towed) {
+      let gy = groundHeightAt(network, p.pos.x, p.pos.z, p.heading, p.pos.y);
+      // --- railing collision: an invisible wall just inside the visible
+      // concrete parapet, so the car scrapes along instead of falling off ---
+      if (gy > 1.0) {
+        let bestD = Infinity, best: (typeof elev.list)[number] | null = null, bestT = 0, bestCx = 0, bestCz = 0;
+        for (const it of elev.list) {
+          const e = it.e;
+          if (p.pos.x < Math.min(e.ax, e.bx) - 16 || p.pos.x > Math.max(e.ax, e.bx) + 16) continue;
+          if (p.pos.z < Math.min(e.az, e.bz) - 16 || p.pos.z > Math.max(e.az, e.bz) + 16) continue;
+          let t = ((p.pos.x - e.ax) * it.dx + (p.pos.z - e.az) * it.dz) / it.len2;
+          t = Math.max(0, Math.min(1, t));
+          const ey = e.yA + (e.yB - e.yA) * t;
+          if (Math.abs(ey - gy) > 2.5) continue;
+          const cx = e.ax + it.dx * t, cz = e.az + it.dz * t;
+          const d = Math.hypot(p.pos.x - cx, p.pos.z - cz);
+          if (d < bestD) { bestD = d; best = it; bestT = t; bestCx = cx; bestCz = cz; }
+        }
+        if (best) {
+          const e = best.e, limit = best.hw - 1.35;
+          const along = bestT * best.len, fromEnd = Math.min(along, best.len - along);
+          let clamped = false;
+          if (fromEnd > 2.2) {
+            if (bestD > limit && bestD > 0.001) {
+              const nx = (p.pos.x - bestCx) / bestD, nz = (p.pos.z - bestCz) / bestD;
+              p.pos.x = bestCx + nx * limit; p.pos.z = bestCz + nz * limit; clamped = true;
+            }
+          } else {
+            const endId = along < best.len / 2 ? e.a : e.b;
+            const nd = elev.nodes.get(endId);
+            if (nd) {
+              const dxn = p.pos.x - nd.x, dzn = p.pos.z - nd.z, dn = Math.hypot(dxn, dzn);
+              if (nd.sealed) { // dead-end deck terminus: wall across the end
+                const ux = best.dx / best.len, uz = best.dz / best.len, outward = endId === e.a ? -1 : 1;
+                const rel = (dxn * ux + dzn * uz) * outward;
+                if (rel > 0) { p.pos.x -= ux * outward * rel; p.pos.z -= uz * outward * rel; }
+                if (dn > nd.limit && dn > 0.001) { p.pos.x = nd.x + (dxn / dn) * nd.limit; p.pos.z = nd.z + (dzn / dn) * nd.limit; }
+                clamped = true;
+              } else if (dn > nd.limit && dn > 0.001) { // junction mouth: stay within the node disc
+                p.pos.x = nd.x + (dxn / dn) * nd.limit; p.pos.z = nd.z + (dzn / dn) * nd.limit; clamped = true;
+              }
+            }
+          }
+          if (clamped) {
+            p.speed *= Math.max(0, 1 - 1.6 * dt); // scraping the rail scrubs speed
+            if (Math.abs(p.speed) > 7 && crashCooldown.current <= 0) {
+              if (store.damageEnabled) p.damage = Math.min(100, p.damage + (Math.abs(p.speed) - 5) * 0.7);
+              crashCooldown.current = 0.5;
+              sound.shift(0.4);
+            }
+            gy = groundHeightAt(network, p.pos.x, p.pos.z, p.heading, p.pos.y);
+          }
+        }
+      }
+      // follow road height with a vertical slew limit, so edge switches at
+      // junctions / steep connectors can't lurch the car up or down
+      const dyRaw = (gy - p.pos.y) * Math.min(1, dt * 16);
+      const dyMax = (2 + Math.abs(p.speed) * 0.45) * dt;
+      // sinking settles faster than rising (no snap-up lurch, no floaty drop)
+      p.pos.y += Math.max(-dyMax * 1.6, Math.min(dyMax, dyRaw));
+      const rawSlope = groundSlopeAt(network, p.pos.x, p.pos.z, p.heading, gy);
+      slopeSmooth.current += (rawSlope - slopeSmooth.current) * Math.min(1, dt * 5);
+      slopePitch = slopeSmooth.current;
+      tollCooldown.current -= dt;
+      // toll plaza sits mid-ramp (middle of the green line): stop when the
+      // car reaches the gate at its own level, whichever direction it climbs
+      if (playing && p.tollTimer <= 0 && tollCooldown.current <= 0) {
+        for (const t of network.tolls) {
+          if (Math.abs(p.pos.y - t.y) < 2.2 && Math.hypot(p.pos.x - t.x, p.pos.z - t.z) < 12) {
+            p.tollTimer = 3; tollCooldown.current = 10; tollTarget.current = { x: t.x, z: t.z }; sound.shift(0.6); break;
+          }
+        }
+      }
+      prevGroundY.current = gy;
+    }
+
     // --- fuel pump: refuel + repair while parked at a station ---
     p.refuelling = false;
     if (playing && !p.towed) {
@@ -198,12 +333,12 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     }
 
     // --- apply visuals ---
-    group.current.position.set(p.pos.x, 0, p.pos.z);
+    group.current.position.set(p.pos.x, p.pos.y, p.pos.z);
     group.current.rotation.y = p.heading;
     const speedNorm = Math.min(1, Math.abs(p.speed) / MAX_SPEED);
     body.current.position.y = Math.sin(state.clock.elapsedTime * 26) * 0.008 * speedNorm + (accelIn ? -0.015 : 0);
     const shake = dmgNorm > 0.15 ? Math.sin(state.clock.elapsedTime * 29) * 0.06 * dmgNorm * (Math.abs(p.speed) > 1 ? 1 : 0.4) : 0;
-    body.current.rotation.x = THREE.MathUtils.lerp(body.current.rotation.x, (accelIn ? 0.02 : brakeIn ? -0.025 : 0) + dmgNorm * 0.035, dt * 6);
+    body.current.rotation.x = THREE.MathUtils.lerp(body.current.rotation.x, (accelIn ? 0.02 : brakeIn ? -0.025 : 0) + dmgNorm * 0.035 - slopePitch * 0.9, dt * 6);
     body.current.rotation.z = THREE.MathUtils.lerp(body.current.rotation.z, -p.steer * Math.min(1, Math.abs(p.speed) / 14) * 0.05 + shake * 0.18, dt * 5);
     wheelSpin.current += (p.speed * dt) / 0.34;
     spinRefs.current.forEach((g) => { if (g) g.rotation.x = wheelSpin.current; });
@@ -229,7 +364,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
           st.vy = 1.1 + Math.random() * 0.9;
           if (smoking) {
             const lx = 0.45, lz = 1.55;
-            sp.position.set(p.pos.x + lx * cosH + lz * sinH, 1.0, p.pos.z - lx * sinH + lz * cosH);
+            sp.position.set(p.pos.x + lx * cosH + lz * sinH, p.pos.y + 1.0, p.pos.z - lx * sinH + lz * cosH);
             mat.color.set(p.damage > 65 ? '#66665f' : '#9a9da0');
             sp.scale.set(0.55, 0.55, 1);
           }
@@ -256,7 +391,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
         camTarget.current.copy(camera.position);
       } else {
         const back = 9.2 + speedNorm * 2.2, up = 3.3 + speedNorm * 0.5;
-        camTarget.current.copy(p.pos).addScaledVector(fwd, -back); camTarget.current.y = up;
+        camTarget.current.copy(p.pos).addScaledVector(fwd, -back); camTarget.current.y = p.pos.y + up;
         // simple camera collision: lift above rooftops if inside a footprint
         for (const bd of network.buildings) {
           const cdx = camTarget.current.x - bd.x, cdz = camTarget.current.z - bd.z;
@@ -268,7 +403,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
         const k = 1 - Math.exp(-4.2 * sens * dt);
         camera.position.lerp(camTarget.current, camera.position.lengthSq() === 0 ? 1 : k);
         if (camera.position.distanceTo(p.pos) < 4) camera.position.copy(camTarget.current);
-        lookTarget.current.lerp(new THREE.Vector3(p.pos.x + fwd.x * 7, 1.25, p.pos.z + fwd.z * 7), 1 - Math.exp(-8 * dt));
+        lookTarget.current.lerp(new THREE.Vector3(p.pos.x + fwd.x * 7, p.pos.y + 1.25, p.pos.z + fwd.z * 7), 1 - Math.exp(-8 * dt));
         camera.lookAt(lookTarget.current);
       }
     }
@@ -298,8 +433,9 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       const rpmPct = Math.round(p.rpm * 100);
       const odo = Math.round((p.distanceM / 1000) * 10) / 10;
       const topKmh = Math.round(p.topSpeedKmh);
-      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || store.rpm !== rpmPct || store.odometerKm !== odo || store.topSpeedKmh !== topKmh || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling || store.towed !== p.towed) {
-        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear, rpm: rpmPct, odometerKm: odo, topSpeedKmh: topKmh, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling, towed: p.towed });
+      const tollSec = Math.max(0, Math.ceil(p.tollTimer));
+      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || store.rpm !== rpmPct || store.odometerKm !== odo || store.topSpeedKmh !== topKmh || store.tollSec !== tollSec || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling || store.towed !== p.towed) {
+        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear, rpm: rpmPct, odometerKm: odo, topSpeedKmh: topKmh, tollSec, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling, towed: p.towed });
       }
     }
   });

@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import type { UttaraNetwork } from '../maps/types';
+import type { UttaraNetwork, MapEdge, EdgeCls } from '../maps/types';
 import { playerRef, trafficDots } from '../systems/playerRef';
 import { signalGreenFor, axisOf } from '../maps/signals';
 import { useGameStore } from '../stores/useGameStore';
@@ -19,10 +19,26 @@ interface Agent {
   color: string; pos: THREE.Vector3; phase: number;
 }
 
+const edgeMapCache = new WeakMap<UttaraNetwork, Map<string, MapEdge>>();
+function edgeBetween(net: UttaraNetwork, a: string, b: string): MapEdge | undefined {
+  let m = edgeMapCache.get(net);
+  if (!m) {
+    m = new Map();
+    for (const e of net.edges) { m.set(`${e.a}|${e.b}`, e); m.set(`${e.b}|${e.a}`, e); }
+    edgeMapCache.set(net, m);
+  }
+  return m.get(`${a}|${b}`);
+}
+
 function chooseNext(net: UttaraNetwork, from: string, exclude: string): string {
   const ns = net.adjacency.get(from) ?? [];
   const opts = ns.filter((n) => n !== exclude);
-  const pool = opts.length ? opts : ns;
+  // layer-aware turns: traffic on the overbridge deck stays on deck/ramps and
+  // never drops straight off the side at a crossing node (and vice versa)
+  const inCls = edgeBetween(net, exclude, from)?.cls;
+  const allowed = (c: EdgeCls) => !inCls || inCls === 'ramp' || c === 'ramp' || (inCls === 'deck' ? c === 'deck' : c === 'main' || c === 'branch');
+  const layered = opts.filter((n) => allowed(edgeBetween(net, from, n)?.cls ?? 'branch'));
+  const pool = layered.length ? layered : opts.length ? opts : ns;
   return pool[Math.floor(Math.random() * pool.length)] ?? from;
 }
 
@@ -337,12 +353,13 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
       const d0 = Math.random() * len * 0.8;
       const ux0 = len > 0 ? (nn.x - cn.x) / len : 0, uz0 = len > 0 ? (nn.z - cn.z) / len : 1;
       const lane0 = type === 'rickshaw' || type === 'motorcycle' ? 1.1 : 2.1;
+      const yStart = flip ? e.yB : e.yA, yEnd = flip ? e.yA : e.yB;
       list.push({
         type, cur, next, prev: flip ? e.a : e.b,
         dist: d0, len, speed: CRUISE[type] * 0.6,
         heading: Math.atan2(nn.x - cn.x, nn.z - cn.z),
         color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
-        pos: new THREE.Vector3(cn.x + ux0 * d0 + uz0 * lane0, 0, cn.z + uz0 * d0 - ux0 * lane0),
+        pos: new THREE.Vector3(cn.x + ux0 * d0 + uz0 * lane0, yStart + (yEnd - yStart) * (len > 0 ? d0 / len : 0), cn.z + uz0 * d0 - ux0 * lane0),
         phase: Math.random() * 10,
       });
     }
@@ -376,7 +393,9 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
           a.heading = Math.atan2(nn0.x - cn0.x, nn0.z - cn0.z);
           const ux0 = a.len > 0 ? (nn0.x - cn0.x) / a.len : 0, uz0 = a.len > 0 ? (nn0.z - cn0.z) / a.len : 1;
           const lane0 = a.type === 'rickshaw' || a.type === 'motorcycle' ? 1.1 : 2.1;
-          a.pos.set(cn0.x + ux0 * a.dist + uz0 * lane0, 0, cn0.z + uz0 * a.dist - ux0 * lane0);
+          const ec0 = edgeBetween(network, a.cur, a.next);
+          const yy0 = ec0 ? (ec0.a === a.cur ? ec0.yA : ec0.yB) + (((ec0.a === a.cur ? ec0.yB : ec0.yA)) - (ec0.a === a.cur ? ec0.yA : ec0.yB)) * (a.len > 0 ? a.dist / a.len : 0) : 0;
+          a.pos.set(cn0.x + ux0 * a.dist + uz0 * lane0, yy0, cn0.z + uz0 * a.dist - ux0 * lane0);
           break;
         }
       }
@@ -423,7 +442,14 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
       if (c2 && n2) { const l2 = Math.max(0.001, Math.hypot(n2.x - c2.x, n2.z - c2.z)); ux2 = (n2.x - c2.x) / l2; uz2 = (n2.z - c2.z) / l2; }
       const px = c2 ? c2.x + ux2 * a.dist + uz2 * lane : a.pos.x;
       const pz = c2 ? c2.z + uz2 * a.dist - ux2 * lane : a.pos.z;
-      a.pos.set(px, 0, pz);
+      const ec = c2 && n2 ? edgeBetween(network, a.cur, a.next) : undefined;
+      let yy = 0, yCur = 0, yNext = 0;
+      if (ec) {
+        yCur = ec.a === a.cur ? ec.yA : ec.yB;
+        yNext = ec.a === a.cur ? ec.yB : ec.yA;
+        yy = yCur + (yNext - yCur) * Math.min(1, a.dist / len);
+      }
+      a.pos.set(px, yy, pz);
       const targetHeading = Math.atan2(ux2, uz2);
       let dh = targetHeading - a.heading;
       while (dh > Math.PI) dh -= Math.PI * 2;
@@ -433,8 +459,9 @@ export default function Traffic({ network, count }: { network: UttaraNetwork; co
       const g = groups.current[i];
       if (g) {
         g.position.copy(a.pos);
-        g.position.y = a.type === 'rickshaw' ? Math.abs(Math.sin(time * 7 + a.phase)) * 0.03 : 0;
+        g.position.y = yy + (a.type === 'rickshaw' ? Math.abs(Math.sin(time * 7 + a.phase)) * 0.03 : 0);
         g.rotation.y = a.heading;
+        g.rotation.x = -Math.atan2(yNext - yCur, len) * 0.9;
       }
       if (trafficDots[i]) { trafficDots[i].x = a.pos.x; trafficDots[i].z = a.pos.z; trafficDots[i].heading = a.heading; }
       else trafficDots[i] = { x: a.pos.x, z: a.pos.z, heading: a.heading };

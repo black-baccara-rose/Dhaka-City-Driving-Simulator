@@ -27,6 +27,7 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
   const refuelling = useGameStore((s) => s.refuelling);
   const towed = useGameStore((s) => s.towed);
   const towEta = useGameStore((s) => s.towEta);
+  const tollSec = useGameStore((s) => s.tollSec);
   const fps = useGameStore((s) => s.fps);
   const cam = useGameStore((s) => s.cameraMode);
   const odo = useGameStore((s) => s.odometerKm);
@@ -75,6 +76,13 @@ export default function HUD({ network }: { network: UttaraNetwork }) {
             <div className="towbox-title">{towed ? '🚛 TOWING TO FUEL PUMP…' : '🚛 TOW TRUCK COMING'}</div>
             {!towed && <div className="towbox-eta">{towEta > 0 ? `${towEta}s` : '···'}</div>}
             <div className="towbox-sub">{towed ? 'Free rescue — hold on!' : fuel === 0 ? '⛔ Fuel empty — engine off' : '💥 Car wrecked — 100% damage'}</div>
+          </div>
+        )}
+        {tollSec > 0 && (
+          <div className="towbox tollbox" title="Toll plaza on the overbridge ramps">
+            <div className="towbox-title">🛂 TOLL PLAZA</div>
+            <div className="towbox-eta">{tollSec}s</div>
+            <div className="towbox-sub">Waiting — barrier opening…</div>
           </div>
         )}
         <svg width="210" height="118" viewBox="0 0 210 118">

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import type { UttaraNetwork } from '../maps/types';
 import { playerRef } from '../systems/playerRef';
+import { groundHeightAt } from '../utils/groundHeight';
 import { SPAWN } from '../utils/geo';
 import { getFuelStations, type FuelStation } from './fuelStationData';
 import { SimpleWheel } from '../vehicles/carModel';
@@ -111,8 +112,8 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
     timer: 0,
     stranded: 0,
     inited: false,
-    from: { x: 0, z: 0, h: 0 },
-    to: { x: 0, z: 0, h: 0 },
+    from: { x: 0, z: 0, y: 0, h: 0 },
+    to: { x: 0, z: 0, y: 0, h: 0 },
   });
 
   useFrame((state, rawDt) => {
@@ -297,14 +298,15 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         // rigid tow-bar follow: car centre sits 7.25 m behind the truck centre
         const fx = Math.sin(s.heading), fz = Math.cos(s.heading);
         p.pos.set(g.position.x - fx * 7.25, 0, g.position.z - fz * 7.25);
+        p.pos.y = groundHeightAt(network, p.pos.x, p.pos.z, s.heading, p.pos.y);
         p.heading = angleLerp(p.heading, s.heading, Math.min(1, dt * 3.5));
         p.speed = s.speed;
         const last = network.nodes.get(s.path[s.path.length - 1]);
         if (last && Math.hypot(last.x - g.position.x, last.z - g.position.z) < 4) {
           const st = s.station!;
           const rx = -Math.cos(st.ry), rz = Math.sin(st.ry);
-          s.from = { x: p.pos.x, z: p.pos.z, h: p.heading };
-          s.to = { x: st.x - rx * st.side * 4, z: st.z - rz * st.side * 4, h: st.ry };
+          s.from = { x: p.pos.x, z: p.pos.z, y: p.pos.y, h: p.heading };
+          s.to = { x: st.x - rx * st.side * 4, z: st.z - rz * st.side * 4, y: 0, h: st.ry };
           s.timer = 0;
           s.phase = 'dropoff';
           s.speed = 0;
@@ -315,7 +317,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         s.timer += dt;
         const raw = Math.min(1, s.timer / 2.6);
         const k = raw * raw * (3 - 2 * raw); // smoothstep
-        p.pos.set(s.from.x + (s.to.x - s.from.x) * k, 0, s.from.z + (s.to.z - s.from.z) * k);
+        p.pos.set(s.from.x + (s.to.x - s.from.x) * k, s.from.y + (s.to.y - s.from.y) * k, s.from.z + (s.to.z - s.from.z) * k);
         p.heading = angleLerp(s.from.h, s.to.h, k);
         p.speed = 0;
         if (raw >= 1) {
@@ -345,6 +347,13 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         }
         break;
       }
+    }
+    // truck rides the same elevation as the roads (ramps/deck)
+    if (s.phase !== 'idle') {
+      const gy = groundHeightAt(network, g.position.x, g.position.z, s.heading, g.position.y);
+      g.position.y += (gy - g.position.y) * Math.min(1, dt * 8);
+    } else {
+      g.position.y = 0;
     }
     // publish truck position for the minimap's blinking red dot
     p.towTruck.x = g.position.x; p.towTruck.z = g.position.z;
