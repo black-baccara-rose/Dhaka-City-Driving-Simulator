@@ -12,6 +12,9 @@ import { getFuelStations } from '../components/fuelStations';
 
 const SPAWN = new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z);
 const MAX_SPEED = 33.4, MAX_REVERSE = 11, WHEELBASE = 2.7; // 33.4 m/s = 120 km/h top speed
+// 4-speed gearbox: each gear has its own speed ceiling and acceleration strength.
+const GEAR_MAX = [11.5, 20.0, 27.8, 33.4]; // m/s ceilings ≈ 41 / 72 / 100 / 120 km/h
+const GEAR_ACCEL = [16.5, 13.0, 10.2, 8.0]; // m/s² at low revs in each gear (× damage factor)
 
 export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const group = useRef<THREE.Group>(null!);
@@ -25,6 +28,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const steeringWheelRef = useRef<THREE.Group>(null!);
   const fpsAcc = useRef({ frames: 0, time: 0 });
   const crashCooldown = useRef(0);
+  const wasEngineOn = useRef(true);
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
   const geometries = useMemo(() => createSedanGeometries(), []);
@@ -54,7 +58,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08;
     }
 
     const accelIn = playing && !p.towed && input.accel();
@@ -71,11 +75,50 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     const targetSteer = steerInput * maxSteer;
     p.steer += (targetSteer - p.steer) * Math.min(1, dt * (steerInput !== 0 ? 9 : 7));
 
-    // --- longitudinal dynamics ---
-    const engineOn = p.fuel > 0;
+    // --- gear shifts requested by the driver (E/Q keys, mouse wheel, touch buttons) ---
+    if (p.gearShiftRequest !== 0) {
+      const dir = Math.sign(p.gearShiftRequest);
+      p.gearShiftRequest = 0;
+      if (playing && !p.towed) {
+        const ng = THREE.MathUtils.clamp(p.gear + dir, 1, 4);
+        if (ng !== p.gear) {
+          p.gear = ng;
+          sound.shift(1);
+          if (store.transmission === 'auto') store.set({ transmission: 'manual' }); // take over manually
+        }
+      }
+    }
+
+    // --- longitudinal dynamics (4-speed gearbox) ---
+    const wrecked = store.damageEnabled && p.damage >= 100;
+    const engineOn = p.fuel > 0 && !wrecked;
+    if (wasEngineOn.current && !engineOn && playing && !p.towed) sound.engineStall(); // tank dry (or wrecked at 100% damage) -> engine dies
+    wasEngineOn.current = engineOn;
+    // automatic gearbox: up-shift near the redline, down-shift as speed falls
+    if (store.transmission === 'auto' && !p.towed) {
+      if (p.gear < 4 && p.speed > GEAR_MAX[p.gear - 1] * 0.93) { p.gear++; sound.shift(1); }
+      else if (p.gear > 1 && (p.speed < GEAR_MAX[p.gear - 2] * 0.5 || Math.abs(p.speed) < 0.6)) {
+        p.gear = Math.max(1, p.gear - 1); sound.shift(0.45);
+      }
+    }
+    const gearMax = GEAR_MAX[p.gear - 1];
+    const gearRatioNow = THREE.MathUtils.clamp(p.speed / gearMax, 0, 1.2); // 1.0 = at this gear's ceiling
+    const rpmRaw = p.speed < -0.35
+      ? 0.15 + 0.7 * Math.min(1, Math.abs(p.speed) / MAX_REVERSE)
+      : 0.08 + 0.92 * Math.pow(Math.min(1, Math.max(0, gearRatioNow)), 1.15);
     if (accelIn && engineOn) {
-      p.speed += 15.5 * (1 - dmgNorm * 0.55) * (1 - 0.82 * Math.pow(Math.max(0, p.speed) / MAX_SPEED, 2)) * dt; // strong launch, still pulling at 120 km/h
-      p.fuel = Math.max(0, p.fuel - dt * 0.55);
+      if (p.speed >= 0) {
+        if (p.speed >= gearMax * 0.995) {
+          p.speed -= 2.4 * dt; // rev limiter / fuel cut at this gear's ceiling
+        } else {
+          let torque = GEAR_ACCEL[p.gear - 1] * (1 - 0.62 * Math.pow(Math.min(1, gearRatioNow), 2)) * (1 - dmgNorm * 0.55);
+          if (gearRatioNow < 0.35 && p.gear > 1) torque *= 0.45 + 0.55 * (gearRatioNow / 0.35); // bogging down in too-tall gear
+          p.speed += torque * dt;
+        }
+      } else {
+        p.speed += Math.min(9 * dt, -p.speed); // throttle brakes a backward roll, then drives forward
+      }
+      p.fuel = Math.max(0, p.fuel - dt * (0.38 + rpmRaw * 0.5)); // higher revs burn more fuel
     }
     if (brakeIn) {
       if (p.speed > 0.4) { p.speed -= 19 * dt; if (p.fuel > 0) p.fuel = Math.max(0, p.fuel - dt * 0.15); }
@@ -230,10 +273,18 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       }
     }
 
+    // --- engine revs follow the gearbox: rises through each gear, drops on a shift ---
+    const rpmTarget = engineOn ? Math.min(1, rpmRaw + (accelIn && Math.abs(p.speed) < 0.6 ? 0.18 : 0)) : 0; // dead engine: revs fall to zero
+    p.rpm += (rpmTarget - p.rpm) * Math.min(1, dt * (engineOn ? 7 : 3.5));
+    p.rpm = THREE.MathUtils.clamp(p.rpm, engineOn ? 0.07 : 0, 1);
+    if (playing && !p.towed) {
+      p.distanceM += Math.abs(p.speed) * dt;
+      p.topSpeedKmh = Math.max(p.topSpeedKmh, Math.abs(p.speed) * 3.6);
+    }
+
     // --- audio / HUD sync (throttled store writes) ---
     if (playing) {
-      const rpm = Math.min(1, Math.abs(p.speed) / 34 * 0.8 + p.throttle * 0.25);
-      sound.update(rpm, p.throttle);
+      sound.update(p.rpm, p.throttle, engineOn);
     }
     p.frameCount++;
     fpsAcc.current.frames++; fpsAcc.current.time += rawDt;
@@ -242,10 +293,13 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       fpsAcc.current = { frames: 0, time: 0 };
     }
     if (p.frameCount % 5 === 0) {
-      const gear = p.speed < -0.35 ? 'R' : p.speed > 0.35 ? 'D' : playing ? 'N' : 'P';
+      const gear = p.speed < -0.35 ? 'R' : Math.abs(p.speed) <= 0.35 ? 'N' : String(p.gear);
       const dmgRounded = store.damageEnabled ? Math.round(p.damage) : 0;
-      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling || store.towed !== p.towed) {
-        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear: gear as any, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling, towed: p.towed });
+      const rpmPct = Math.round(p.rpm * 100);
+      const odo = Math.round((p.distanceM / 1000) * 10) / 10;
+      const topKmh = Math.round(p.topSpeedKmh);
+      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || store.rpm !== rpmPct || store.odometerKm !== odo || store.topSpeedKmh !== topKmh || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling || store.towed !== p.towed) {
+        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear, rpm: rpmPct, odometerKm: odo, topSpeedKmh: topKmh, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling, towed: p.towed });
       }
     }
   });

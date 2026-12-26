@@ -40,6 +40,38 @@ function findPath(net: UttaraNetwork, from: string, to: string): string[] {
   return path;
 }
 
+function pathLength(net: UttaraNetwork, path: string[], wi: number, x: number, z: number): number {
+  let len = 0, px = x, pz = z;
+  for (let i = wi; i < path.length; i++) {
+    const n = net.nodes.get(path[i]);
+    if (!n) continue;
+    len += Math.hypot(n.x - px, n.z - pz);
+    px = n.x; pz = n.z;
+  }
+  return len;
+}
+
+/** Dijkstra road distances from a node; stops expanding beyond maxDist. */
+function distancesFrom(net: UttaraNetwork, start: string, maxDist: number): Map<string, number> {
+  const dist = new Map<string, number>([[start, 0]]);
+  const visited = new Set<string>();
+  for (;;) {
+    let u = '', bu = Infinity;
+    dist.forEach((d, id) => { if (!visited.has(id) && d < bu) { bu = d; u = id; } });
+    if (!u || bu > maxDist) break;
+    visited.add(u);
+    const un = net.nodes.get(u);
+    if (!un) continue;
+    for (const v of net.adjacency.get(u) ?? []) {
+      const vn = net.nodes.get(v);
+      if (!vn) continue;
+      const nd = bu + Math.hypot(vn.x - un.x, vn.z - un.z);
+      if (nd < (dist.get(v) ?? Infinity)) dist.set(v, nd);
+    }
+  }
+  return dist;
+}
+
 const wrapAngle = (a: number) => {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -123,8 +155,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
     }
 
     // player pressed R (fuel restored) mid-job -> abort
-    if (s.phase !== 'idle' && s.phase !== 'leave' && s.phase !== 'dropoff' && p.fuel > 0.5) {
+    if (s.phase !== 'idle' && s.phase !== 'leave' && s.phase !== 'dropoff' && p.fuel > 0.5 && !(store.damageEnabled && p.damage >= 100)) {
       s.phase = 'idle';
+      store.set({ towEta: 0 });
       p.towed = false;
       let best: FuelStation | null = null, bd = Infinity;
       for (const st of stations) {
@@ -134,6 +167,8 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
       if (best) parkAtStation(best);
       return;
     }
+
+    const setEta = (v: number) => { if (store.towEta !== v) store.set({ towEta: v }); };
 
     const driveTo = (tx: number, tz: number, cruise: number): number => {
       const dx = tx - g.position.x, dz = tz - g.position.z;
@@ -166,9 +201,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
 
     switch (s.phase) {
       case 'idle': {
-        if (p.fuel <= 0 && Math.abs(p.speed) < 0.3 && !p.towed && stations.length) {
+        if ((p.fuel <= 0 || (store.damageEnabled && p.damage >= 100)) && Math.abs(p.speed) < 0.3 && !p.towed && stations.length) {
           s.stranded += dt;
-          if (s.stranded > 1.0) {
+          if (s.stranded > 0.6) {
             let best: FuelStation = stations[0], bd = Infinity;
             for (const st of stations) {
               const d = Math.hypot(st.x - p.pos.x, st.z - p.pos.z);
@@ -179,6 +214,35 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
             const toN = nearestNode(network, p.pos.x, p.pos.z);
             s.path = findPath(network, fromN, toN);
             s.wi = Math.min(1, s.path.length - 1);
+            // GUARANTEE: the truck arrives within ~20 s of the car stopping.
+            // If the depot is far (>310 m of road), dispatch the truck from a
+            // road point ~255 m from the player — preferring a spot behind the
+            // car, out of the chase camera's view — and let the respond cruise
+            // speed (below) be matched to the remaining distance.
+            const total = pathLength(network, s.path, s.wi, g.position.x, g.position.z);
+            if (total > 310) {
+              const dists = distancesFrom(network, toN, 300);
+              const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+              let bestN = '', bs = Infinity;
+              dists.forEach((d, id) => {
+                if (d < 210 || d > 300) return;
+                const n = network.nodes.get(id)!;
+                const vx = n.x - p.pos.x, vz = n.z - p.pos.z;
+                const vl = Math.hypot(vx, vz) || 1;
+                const behind = (vx * fx + vz * fz) / vl < -0.15;
+                const score = Math.abs(d - 255) + (behind ? 0 : 170);
+                if (score < bs) { bs = score; bestN = id; }
+              });
+              if (bestN) {
+                const n = network.nodes.get(bestN)!;
+                g.position.set(n.x, 0, n.z);
+                s.path = findPath(network, bestN, toN);
+                s.wi = Math.min(1, s.path.length - 1);
+                const nxt = network.nodes.get(s.path[Math.min(1, s.path.length - 1)]);
+                if (nxt) s.heading = Math.atan2(nxt.x - n.x, nxt.z - n.z);
+                s.speed = 0;
+              }
+            }
             s.phase = 'respond';
             s.stranded = 0;
           }
@@ -186,7 +250,10 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         break;
       }
       case 'respond': {
-        if (followPath(11)) { s.phase = 'approach'; s.approachIdx = 0; }
+        const rem = pathLength(network, s.path, s.wi, g.position.x, g.position.z);
+        const cruise = THREE.MathUtils.clamp(rem / 12.5, 11, 21); // rush when far, so ETA stays ≲ 20 s total
+        setEta(Math.max(2, Math.ceil(rem / 15) + 3));
+        if (followPath(cruise)) { s.phase = 'approach'; s.approachIdx = 0; }
         break;
       }
       case 'approach': {
@@ -200,11 +267,15 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         ];
         const [tx, tz] = wps[Math.min(s.approachIdx, wps.length - 1)];
         const d = driveTo(tx, tz, 6);
+        let remA = d;
+        for (let i = s.approachIdx + 1; i < wps.length; i++) remA += Math.hypot(wps[i][0] - wps[i - 1][0], wps[i][1] - wps[i - 1][1]);
+        setEta(Math.max(1, Math.ceil(remA / 6)));
         if (d < 3.2 && s.approachIdx < wps.length - 1) s.approachIdx++;
         else if (s.approachIdx >= wps.length - 1 && d < 1.8) { s.phase = 'hitch'; s.timer = 0; s.speed = 0; }
         break;
       }
       case 'hitch': {
+        setEta(0);
         s.timer += dt;
         s.heading = angleLerp(s.heading, p.heading, Math.min(1, dt * 2.2));
         s.speed = 0;
@@ -221,6 +292,7 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         break;
       }
       case 'tow': {
+        setEta(0);
         followPath(8.5);
         // rigid tow-bar follow: car centre sits 7.25 m behind the truck centre
         const fx = Math.sin(s.heading), fz = Math.cos(s.heading);
@@ -274,6 +346,9 @@ export default function TowService({ network }: { network: UttaraNetwork }) {
         break;
       }
     }
+    // publish truck position for the minimap's blinking red dot
+    p.towTruck.x = g.position.x; p.towTruck.z = g.position.z;
+    p.towTruck.active = s.phase === 'respond' || s.phase === 'approach' || s.phase === 'hitch' || s.phase === 'tow' || s.phase === 'dropoff';
     g.rotation.y = s.heading;
   });
 

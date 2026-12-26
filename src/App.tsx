@@ -35,9 +35,17 @@ export default function App() {
       }
       if (e.code === 'KeyR' && st.screen === 'playing') playerRef.resetRequested = true;
       if (e.code === 'KeyH' && st.screen === 'playing') sound.horn();
+      // gearbox: E / PageUp shifts up, Q / PageDown shifts down (mouse wheel works too, see below)
+      if ((e.code === 'KeyE' || e.code === 'PageUp') && st.screen === 'playing' && !e.repeat) playerRef.gearShiftRequest += 1;
+      if ((e.code === 'KeyQ' || e.code === 'PageDown') && st.screen === 'playing' && !e.repeat) playerRef.gearShiftRequest -= 1;
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (useGameStore.getState().screen !== 'playing') return;
+      playerRef.gearShiftRequest += e.deltaY < 0 ? 1 : -1; // scroll up = gear up
     };
     window.addEventListener('keydown', onKey);
-    return () => { cleanup(); window.removeEventListener('keydown', onKey); };
+    window.addEventListener('wheel', onWheel, { passive: true });
+    return () => { cleanup(); window.removeEventListener('keydown', onKey); window.removeEventListener('wheel', onWheel); };
   }, []);
 
   if (!network) {

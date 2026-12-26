@@ -16,12 +16,18 @@ interface GameState {
   carColor: string;
   carName: string;
   speedKmh: number;
-  gear: 'P' | 'R' | 'N' | 'D';
+  gear: string; // 'N', 'R', '1'..'4'
+  rpm: number; // 0..100 engine revs, follows the current gear
+  transmission: 'auto' | 'manual';
+  themeSong: boolean; // main-menu YouTube theme song enabled
+  odometerKm: number; // session distance driven
+  topSpeedKmh: number; // session top speed
   fuel: number;
   damageEnabled: boolean;
   damage: number; // 0..100
   refuelling: boolean;
   towed: boolean;
+  towEta: number; // seconds until the tow truck reaches the car (0 = none en route)
   fps: number;
   mapName: string;
   set: (p: Partial<GameState>) => void;
@@ -39,12 +45,18 @@ export const useGameStore = create<GameState>((set) => ({
   carColor: '#c62828',
   carName: 'Toyota Axio Style Sedan',
   speedKmh: 0,
-  gear: 'P',
+  gear: 'N',
+  rpm: 8,
+  transmission: 'auto',
+  themeSong: true,
+  odometerKm: 0,
+  topSpeedKmh: 0,
   fuel: 100,
   damageEnabled: true,
   damage: 0,
   refuelling: false,
   towed: false,
+  towEta: 0,
   fps: 60,
   mapName: 'Uttara, Dhaka (OSM pipeline)',
   set: (p) => set(p),

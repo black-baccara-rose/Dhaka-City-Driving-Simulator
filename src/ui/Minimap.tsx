@@ -52,6 +52,23 @@ export default function Minimap({ network }: { network: UttaraNetwork }) {
       // traffic
       g.fillStyle = '#ffb400';
       for (const t of trafficDots) { g.beginPath(); g.arc(X(t.x), Y(t.z), 2.6, 0, 7); g.fill(); }
+      // tow truck: big BLINKING RED dot while a rescue is en route / towing
+      if (p.towTruck.active) {
+        const tx = X(p.towTruck.x), ty = Y(p.towTruck.z);
+        if (tx >= -16 && ty >= -16 && tx <= W + 16 && ty <= H + 16) {
+          const blink = 0.3 + 0.7 * Math.abs(Math.sin(performance.now() / 270)); // ~2 Hz blink
+          g.globalAlpha = blink * 0.75;
+          g.strokeStyle = '#ff4d4d'; g.lineWidth = 2.5;
+          g.beginPath(); g.arc(tx, ty, 10 + 3.5 * Math.sin(performance.now() / 270), 0, 7); g.stroke();
+          g.globalAlpha = blink;
+          g.fillStyle = '#ff1f1f';
+          g.beginPath(); g.arc(tx, ty, 6.5, 0, 7); g.fill();
+          g.globalAlpha = 1;
+          g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke();
+          g.fillStyle = '#fff'; g.font = 'bold 7px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.fillText('T', tx, ty + 0.5);
+        }
+      }
       // player arrow
       g.save();
       g.translate(W / 2, H / 2); g.rotate(Math.PI - p.heading);

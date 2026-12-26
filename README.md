@@ -28,6 +28,7 @@ Deploy `dist/` to **Netlify** or **GitHub Pages** as-is (`base: './'` is configu
 | `S` / `↓` | Brake / reverse |
 | `A` / `←`, `D` / `→` | Steer |
 | `Space` | Handbrake |
+| `E` / `Q` (or mouse wheel) | Gear up / gear down (4-speed gearbox; takes manual control in Auto) |
 | `C` | Switch cockpit ⇄ chase camera |
 | `R` | Reset vehicle (and refuel) |
 | `H` | Horn |
@@ -42,13 +43,16 @@ On-screen touch buttons are included for mobile/tablet play.
 - **Redesigned traffic vehicles** — BRTC-style red city buses (sloped windshield, LED destination board reading “UTTARA - AIRPORT”, black window band, white stripe, yellow-trimmed doors, mirrors) and Honda-style motorcycles (sculpted tank, raked chrome fork, segmented front mudguard, engine + chrome exhaust, red rear shocks, spoked wheels, rider with helmet).
 - **AI traffic** — route-following vehicles on the road graph that drive on the **left** (Bangladesh), slow for junctions, stop at red lights (30 s NS/EW signal cycle, also rendered as 3D signal heads), keep following distance, and yield behind you. Half the traffic spawns near the player so streets are alive immediately. Density is adjustable (0–80, default 42); vehicles that wander >1 km from the player are recycled onto nearby roads so the streets around you stay busy everywhere.
 - **Sky** — clear sky-blue (`#87CEEB`) sky and matching horizon fog with drifting low-poly clouds.
-- **Fuel pumps + tow service** — 9 fuel stations beside real roads (canopy, pump islands, DHAKA FUEL signboard, shop, price totem), marked with blue **F** icons on the minimap. Park on the forecourt to refuel — and repair damage — automatically. Run out of fuel and stop, and a **tow truck** (flashing beacon, TOW SERVICE livery) will drive to you via the road graph, hook up, and tow your car to the nearest fuel pump.
-- **120 km/h top speed** — reworked engine curve and low full-throttle drag: 0–100 km/h in ~2.6 s and a hard 120 km/h limiter (less when damaged).
+- **Fuel pumps + tow service** — 9 fuel stations beside real roads (canopy, pump islands, DHAKA FUEL signboard, shop, price totem), marked with blue **F** icons on the minimap. Park on the forecourt to refuel — and repair damage — automatically. When the tank hits zero the **engine dies** (rev counter falls to 0, engine sound stalls out — you coast to a stop). The same happens if damage reaches **100% (car wrecked)**. Stop for a moment and a **tow truck guaranteed to arrive within ~20 s** (flashing beacon, TOW SERVICE livery) drives to you via the road graph — if the depot is far it is dispatched from a road point ~255 m away, behind your car — hooks up, and tows you to the nearest fuel pump (refuel + repair there). While stranded, a pulsing **box above the speedometer** shows “🚛 TOW TRUCK COMING” with a live seconds countdown, and the truck's position blinks as a big **red dot on the minimap** so you can watch it approach.
+- **120 km/h top speed, 4-speed gearbox** — reworked engine curve and low full-throttle drag with a hard 120 km/h limiter in 4th gear (less when damaged). Each gear has its own ceiling and pull: 1st ≈ 41 km/h, 2nd ≈ 72, 3rd ≈ 100, 4th = 120 km/h. **Auto** shifts itself near the redline; **Manual** (Settings, HUD chip, or press `E`/`Q` / mouse wheel / touch +−) lets you shift — starting in too tall a gear "bogs down" until you shift down. Engine sound, the RPM bar and the flashing gear indicator all follow the gearbox, with a shift-clunk sound.
+- **Main-menu theme song** — the supplied MP3 (Google Drive file `1Xf0JY8w-03G-dicZp17uOogrEQbjQSDV`, direct-download URL) loops **automatically** in the main menu through a same-document `<audio>` element, with just a Music ON/OFF toggle (also in Settings). Browsers block audible autoplay, so it starts muted and unmutes on your first tap anywhere in the menu. It pauses when you start driving and resumes if you return to the menu. (If Drive ever refuses the direct link, the widget shows a fallback link to the file.)
 - **Car damage (toggleable)** — Settings → Car damage On/Off. When on, hard crashes accumulate damage: hood smoke/steam over 25%, power and top-speed loss, steering shake, nose-dip; shown on the HUD damage bar. Refuel/repair at a pump, or press R to reset.
 - **City** — instanced roads, footpaths and lane markings that stop cleanly at junctions (no bars across crossings), 850 road-frontage buildings oriented along their street with generated facades and colourful shop awnings, trees, street lights, a mosque with minaret and a water tower. Fully instanced rendering for the 45–60 FPS target on integrated graphics; Low quality mode for ~30 FPS.
-- **HUD** — analogue-style speedometer (with digital readout), gear indicator (P/R/N/D), fuel gauge, FPS counter, camera-mode chip, pause/reset buttons, and a live **minimap** showing the real road network, buildings, traffic, your position/heading, nearby road name and zoom controls.
+- **HUD** — analogue-style speedometer (with digital readout), gear indicator (N/R/1/2/3/4) with shift-up flash, RPM bar FPS counter, camera-mode chip, pause/reset buttons, and a live **minimap** showing the real road network, buildings, traffic, your position/heading, nearby road name and zoom controls.
 - **Menus** — main menu (Start Driving, Vehicle Selection with 8 colours, Map Selection, Settings, Credits), pause menu, and settings for graphics quality/shadows, render distance (fog), traffic density, car damage on/off, volume and camera sensitivity.
-- **Sound** — synthesized engine (RPM/load reactive), horn and city ambience with a volume control. No audio files needed.
+- **Sound** — synthesized engine (RPM follows the selected gear, so pitch drops at each shift), gearbox clunk, horn and city ambience with a volume control. No audio files needed.
+- **Session stats** — HUD shows trip odometer and session top speed under the fuel gauge.
+- **Credit** — “Made by **MDHH GROUP**” (mdhh-group.netlify.app) in the main menu footer, pause menu and Credits tab.
 
 ## 🗺️ Map data: built from the supplied `road_network.png`
 
@@ -114,7 +118,9 @@ Per-frame state lives in mutable refs (`playerRef`, traffic dots) so driving nev
 - Junction fix — sidewalks and centre dashes inset by the widest road at each node, so nothing light-coloured crosses a junction ✅.
 - Fuel-station placement simulated in Python against the shipped GeoJSON: 9 stations, all clear of buildings, nearest 193 m from spawn ✅.
 - Vehicle redesigns (sedan front/interior textures, bus, motorcycle) compile and serve in the production build ✅.
-- Speed model simulated numerically: reaches the 120 km/h limiter (0–60 in 1.2 s, 0–100 in 2.6 s) ✅.
+- Tow rescue on empty tank **or 100% damage (wrecked)**: engine dies in both cases; HUD tow box + minimap blinking red truck dot ✅.
+- Tow rescue timing: dispatch repositions a far-away truck to ~255 m of road distance and matches cruise speed to the remainder (approach + hitch budgeted inside the ~20 s promise), with a live ETA shown on the HUD ✅.
+- Speed/gearbox model simulated numerically: Auto shifts at ≈39 → 2nd, ≈67 → 3rd, ≈93 → 4th km/h, 0–100 km/h in ≈4.1 s, tops out at the 120 km/h limiter; starting a Manual run in 4th gear bogs down (0–40 km/h in ≈2.2 s vs ≈0.9 s in 1st) until shifted down ✅.
 - A headless browser was not available in the build sandbox, so in-browser drive testing is via the live preview; known minor items: traffic cones use Rapier dynamics but the player car's own collision is the custom AABB system (stable, no tunnelling at supported speeds).
 
 ## Known limitations / roadmap

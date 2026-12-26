@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useGameStore, type Quality } from '../stores/useGameStore';
 import { sound } from '../systems/sound';
 import { playerRef } from '../systems/playerRef';
+import ThemeSong, { THEME_URL } from './ThemeSong';
 
 const CAR_COLORS = ['#c62828', '#1565c0', '#e8e8e8', '#20242a', '#1e7a34', '#d8b93a', '#6a1b9a', '#ef6c00'];
 const CAR_NAMES: Record<string, string> = {
@@ -33,7 +34,18 @@ function SettingsBody() {
         <button className={s.damageEnabled ? 'sel' : ''} onClick={() => set({ damageEnabled: true })}>On — crashes damage the car</button>
         <button className={!s.damageEnabled ? 'sel' : ''} onClick={() => { playerRef.damage = 0; set({ damageEnabled: false, damage: 0 }); }}>Off — no damage</button>
       </div>
-      <p className="note" style={{ marginTop: -6 }}>When damage is on, hard crashes bend the car (smoke, power loss, steering shake). Park at a fuel pump (blue F on the minimap) to refuel <i>and</i> repair.</p>
+      <p className="note" style={{ marginTop: -6 }}>When damage is on, hard crashes bend the car (smoke, power loss, steering shake). At <b>100% damage the car is wrecked</b> — engine off, and the tow truck takes you to a pump to repair (watch the red blinking dot on the minimap). Park at a fuel pump (blue F on the minimap) to refuel <i>and</i> repair.</p>
+      <label className="row">Transmission <b>{s.transmission === 'auto' ? 'Auto 4AT' : 'Manual 4MT'}</b></label>
+      <div className="seg">
+        <button className={s.transmission === 'auto' ? 'sel' : ''} onClick={() => set({ transmission: 'auto' })}>Auto — shifts itself</button>
+        <button className={s.transmission === 'manual' ? 'sel' : ''} onClick={() => set({ transmission: 'manual' })}>Manual — E/Q shift</button>
+      </div>
+      <p className="note" style={{ marginTop: -6 }}>4-speed gearbox (gears 1–4, each with its own top speed). Manual: <span className="kbd">E</span> shift up, <span className="kbd">Q</span> shift down, or use the mouse wheel / touch +− buttons. Shifting in Auto takes manual control; switch back here any time.</p>
+      <label className="row">Theme song (main menu) <b>{s.themeSong ? 'ON' : 'OFF'}</b></label>
+      <div className="seg">
+        <button className={s.themeSong ? 'sel' : ''} onClick={() => set({ themeSong: true })}>On — YouTube theme in menu</button>
+        <button className={!s.themeSong ? 'sel' : ''} onClick={() => set({ themeSong: false })}>Off</button>
+      </div>
       <label className="row">Sound volume <b>{Math.round(s.volume * 100)}%</b></label>
       <input type="range" min={0} max={1} step={0.05} value={s.volume}
         onChange={(e) => { const v = Number(e.target.value); set({ volume: v }); sound.setVolume(v); }} />
@@ -50,7 +62,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
   const s = useGameStore();
   const start = () => {
     sound.start(); sound.setVolume(s.volume);
-    if (playerRef.fuel <= 0) playerRef.resetRequested = true;
+    if (playerRef.fuel <= 0 || playerRef.damage >= 100) playerRef.resetRequested = true;
     s.set({ screen: 'playing', gear: 'N' });
   };
   return (
@@ -67,9 +79,11 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             <button className="btn" onClick={() => setTab('map')}>🗺️ Map Selection</button>
             <button className="btn" onClick={() => setTab('settings')}>⚙️ Settings</button>
             <button className="btn ghost" onClick={() => setTab('credits')}>ℹ️ Credits &amp; Controls</button>
+            <ThemeSong />
             <div className="controls-grid">
               <span><span className="kbd">W</span><span className="kbd">A</span><span className="kbd">S</span><span className="kbd">D</span></span><span>Drive / steer / brake-reverse</span>
               <span><span className="kbd">Space</span></span><span>Handbrake</span>
+              <span><span className="kbd">E</span><span className="kbd">Q</span></span><span>Gear up / down (also mouse wheel)</span>
               <span><span className="kbd">C</span></span><span>Cockpit ⇄ chase camera</span>
               <span><span className="kbd">H</span> <span className="kbd">R</span> <span className="kbd">Esc</span></span><span>Horn · reset car · pause</span>
             </div>
@@ -82,7 +96,7 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             <h2 className="sec">Vehicle Selection</h2>
             <div className="card active">
               <b>{s.carName}</b>
-              <div style={{ fontSize: 13, color: '#bcd8bf', marginTop: 4 }}>1.5L sedan · automatic · top speed ≈ 137 km/h</div>
+              <div style={{ fontSize: 13, color: '#bcd8bf', marginTop: 4 }}>1.5L sedan · 4-speed Auto/Manual · top speed 120 km/h (gear 4)</div>
               <div className="swatches">
                 {CAR_COLORS.map((c) => (
                   <button key={c} className={`sw ${s.carColor === c ? 'sel' : ''}`} style={{ background: c }}
@@ -128,12 +142,18 @@ export function MainMenu({ mapSource }: { mapSource: string }) {
             <h2 className="sec">Credits</h2>
             <p className="note" style={{ fontSize: 13.5 }}>
               <b>Dhaka City Driving Simulator</b> — built with React 19, TypeScript, Three.js (React Three Fiber) and Rapier physics.<br /><br />
+              Made by <a href="https://mdhh-group.netlify.app/" target="_blank" rel="noreferrer"><b>MDHH GROUP</b></a> — AI-Powered Creative Studio, Dhaka.<br /><br />
+              Main-menu theme song: MP3 via Google Drive — <a href={THEME_URL} target="_blank" rel="noreferrer">open file ↗</a> (toggle it in Settings).<br /><br />
               Road layout digitized from the supplied <b>road_network.png</b> (Uttara road network) with <span className="kbd">scripts/digitize-road-network.py</span>. Exact OpenStreetMap geometry can be regenerated any time with <span className="kbd">scripts/extract-uttara.mjs</span> (© OpenStreetMap contributors, ODbL 1.0).<br /><br />
               Traffic includes cars, buses, CNG auto-rickshaws, cycle rickshaws and motorcycles. Traffic lights cycle NS/EW every 30 seconds.
             </p>
             <button className="btn small" onClick={() => setTab('main')}>← Back</button>
           </>
         )}
+        <div className="madeby">
+          Made by <a href="https://mdhh-group.netlify.app/" target="_blank" rel="noreferrer">MDHH GROUP</a> 🇧🇩
+          <div style={{ fontSize: 11, marginTop: 3 }}>AI-Powered Creative Studio · Dhaka → Worldwide</div>
+        </div>
       </div>
     </div>
   );
@@ -155,7 +175,7 @@ export function PauseMenu({ mapSource }: { mapSource: string }) {
             <button className="btn" onClick={() => { playerRef.resetRequested = true; s.set({ screen: 'playing' }); }}>↺ Reset Vehicle (refuels)</button>
             <button className="btn" onClick={() => setTab('settings')}>⚙️ Settings</button>
             <button className="btn ghost" onClick={() => s.set({ screen: 'menu' })}>🏠 Quit to Main Menu</button>
-            <p className="note">Map: Uttara, Dhaka — {mapSource}<br />© OpenStreetMap contributors · ODbL 1.0</p>
+            <p className="note">Map: Uttara, Dhaka — {mapSource}<br />© OpenStreetMap contributors · ODbL 1.0<br />Made by <a href="https://mdhh-group.netlify.app/" target="_blank" rel="noreferrer">MDHH GROUP</a> 🇧🇩</p>
           </>
         ) : (
           <>
