@@ -43,8 +43,14 @@ input[type=range] { width:100%; accent-color:#2fbf71; height:26px; }
 .hud button { pointer-events:auto; }
 .chip { background:rgba(6,24,17,.78); border:1px solid rgba(147,222,173,.4); border-radius:10px; padding:6px 11px; font-size:13px; font-weight:700; color:#dff2e2; backdrop-filter:blur(6px); }
 .topbar { position:absolute; top:14px; left:14px; display:flex; flex-direction:column; gap:10px; }
-.minimap-wrap { position:relative; width:196px; }
-.minimap-wrap canvas { border-radius:14px; border:2px solid rgba(147,222,173,.55); box-shadow:0 6px 24px rgba(0,0,0,.5); }
+.minimap-wrap { position:relative; width:196px; cursor:zoom-in; pointer-events:auto; }
+.minimap-wrap canvas { border-radius:14px; border:2px solid rgba(147,222,173,.55); box-shadow:0 6px 24px rgba(0,0,0,.5); display:block; }
+.minimap-full { position:fixed; inset:0; pointer-events:auto; background:rgba(6,12,8,.9); display:flex; align-items:center; justify-content:center; z-index:80; }
+.minimap-full canvas { width:min(92vmin,920px); height:auto; border-radius:16px; border:2px solid rgba(147,222,173,.6); box-shadow:0 12px 60px rgba(0,0,0,.7); cursor:grab; touch-action:none; }
+.minimap-full canvas:active { cursor:grabbing; }
+.minimap-full .mf-close { position:absolute; top:18px; right:22px; width:44px; height:44px; border-radius:50%; border:2px solid rgba(147,222,173,.6); background:rgba(16,32,22,.9); color:#c8f5d4; font-size:20px; cursor:pointer; }
+.minimap-full .mf-close:hover { background:rgba(38,66,48,.95); }
+.minimap-full .mf-hint { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); color:#cfe8d8; font-size:15px; background:rgba(10,22,15,.75); padding:8px 18px; border-radius:999px; pointer-events:none; white-space:nowrap; }
 .roadname { margin-top:7px; text-align:center; font-size:12px; font-weight:700; color:#eaffef; background:rgba(6,24,17,.78); border-radius:8px; padding:5px 8px; border:1px solid rgba(147,222,173,.35); }
 .zoomrow { display:flex; gap:6px; margin-top:7px; justify-content:center; }
 .zoomrow button { width:34px; height:28px; border-radius:8px; border:1px solid #3c5c47; background:rgba(6,24,17,.85); color:#dff2e2; font-weight:800; }

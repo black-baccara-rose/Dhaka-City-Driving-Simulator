@@ -54,7 +54,7 @@ On-screen touch buttons are included for mobile/tablet play.
 - **Session stats** — HUD shows trip odometer and session top speed under the fuel gauge.
 - **Credit** — “Made by **MDHH GROUP**” (mdhh-group.netlify.app) in the main menu footer, pause menu and Credits tab.
 
-## 🌉 New map: overbridge + ramps + toll plaza (v1.11–v1.16)
+## 🌉 New map: overbridge + ramps + toll plaza (v1.11–v1.17)
 
 The world now follows the new **`road_network-2.png`**:
 
@@ -67,11 +67,12 @@ The world now follows the new **`road_network-2.png`**:
 - **Smooth ramps** — degenerate 1–3 m snap-artifact edges that joined a deck node straight down to a ground node (a near-vertical wall of road the car used to jerk over) are removed, and ramp heights are neighbour-smoothed with the anchors fixed. The steepest ramp grade is now ≈14% all the way up, with matching car pitch and a gentle gravity pull while climbing/descending.
 - **Toll gates (v1.13)** — every ramp end now has a full toll-plaza gate: overhead gantry with a green “TOLL PLAZA” sign readable from both directions, a booth on its island, and a red/white striped barrier arm with a signal light — placed in the **middle of each green ramp line** (half-way up the climb, ≈3 m elevation), one toll per ramp. The arm drops as you roll in, the light stays red through the 3-second wait, then the arm rises and the light turns green. The painted map was also re-scanned end-to-end: deck↔ramp cross-welds join the yellow deck to the green ramps exactly where the paint changes colour (the north ramp previously floated unconnected at ground level), degenerate skeleton loops inside junction blobs are dropped, unlinked floating fragments are pruned, and railing corners are now mitered fans — the parapet runs continuous around bends/junctions with no scattered gaps, posts are evenly spaced (≥2.4 m, plus a corner post at each miter). Road ribbons now extend all the way to their junction nodes (no gaps at junction mouths), short deck↔ground shortcut edges in the ramp graph are dropped where the real ramp path exists, and dangling deck tips are stitched across paint gaps — the full deck is one connected piece (256/256 deck nodes reachable). The whole ramp/toll system was verified with a headless physics simulation (all 4 ramps up/down at 12 & 22 m/s, lane-edge toll stops, under-bridge driving): toll gates sit on the main climb line at the ramp midpoint and the car now brakes to a precise stop AT the gate from any speed/lane position; ground-height sampling is level-tiered (near-level edges always win, otherwise the car keeps its current level) so cars under the bridge can never snap up onto the deck, and vertical follow is slew-limited so junction edge-switches can't lurch the car.
 - The minimap colours the deck **yellow** and the ramps **green** so you can spot the overbridge at a glance. Traffic also uses the deck/ramps (it stays on its level at crossings).
+- **Pixel rebuild + roundabouts + full-map view (v1.17)** — the ground network is now traced **straight from the PNG paint** (the old digitized centre-lines are retired): a combined red+black skeleton (scikit-image) is colour-voted per segment, junction-cluster endpoints are welded to shared vertices, severed ends are bridged across paint gaps, and a coverage-completion pass traces any paint still missing a ribbon — final audit vs the PNG: **96.7% of red, 96.4% of black, 95.1% of yellow and 89% of green paint pixels covered** (the rest is stroke-width fringe), with 0 unreachable road edges. This fixed a thinning bug that silently erased thick-pen roads (parts of the red mains, the NE triple highway strips and chunks of deck/ramps). The two painted **roundabouts** (centre road, north & south) are in-game as drivable rings with empty islands. Ramp/deck joins use directional proximity welds (a ramp tip joins the deck vertex ahead of it, not the underpass road below), and a loader fix keeps short internal ramp/deck segments whose ends snap to the same anchor instead of dropping them. Steepest ramp grade is now 3.2%; headless sim: all 9 tolls stop the car at the gate (3.1–3.5 m from any speed), max vertical lurch 0.051 m/frame, under-bridge driving perfectly level. **Clicking the minimap now opens the full map** (drag to pan, scroll to zoom, Esc/✕ to close).
 
 Re-generate `roads.geojson` from the PNG anytime with:
 
 ```bash
-pip install pillow numpy
+pip install pillow numpy scikit-image
 python3 scripts/classify-road-network.py
 ```
 
