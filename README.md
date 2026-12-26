@@ -47,16 +47,34 @@ On-screen touch buttons are included for mobile/tablet play.
 - **120 km/h top speed, 4-speed gearbox** — reworked engine curve and low full-throttle drag with a hard 120 km/h limiter in 4th gear (less when damaged). Each gear has its own ceiling and pull: 1st ≈ 41 km/h, 2nd ≈ 72, 3rd ≈ 100, 4th = 120 km/h. **Auto** shifts itself near the redline; **Manual** (Settings, HUD chip, or press `E`/`Q` / mouse wheel / touch +−) lets you shift — starting in too tall a gear "bogs down" until you shift down. Engine sound, the RPM bar and the flashing gear indicator all follow the gearbox, with a shift-clunk sound.
 - **Main-menu theme song** — the supplied MP3 (`public/maps/uttara/Tokyo Ronin – Japanese Underground Boom Bap.mp3`, shipped inside the project) loops **automatically** in the main menu through a same-document `<audio>` element, with just a Music ON/OFF toggle (also in Settings). Browsers block audible autoplay, so it starts muted and unmutes on your first tap anywhere in the menu. It pauses when you start driving and resumes if you return to the menu.
 - **Car damage (toggleable)** — Settings → Car damage On/Off. When on, hard crashes accumulate damage: hood smoke/steam over 25%, power and top-speed loss, steering shake, nose-dip; shown on the HUD damage bar. Refuel/repair at a pump, or press R to reset.
-- **City** — instanced roads, footpaths and lane markings that stop cleanly at junctions (no bars across crossings), 850 road-frontage buildings oriented along their street with generated facades and colourful shop awnings, trees, street lights, a mosque with minaret and a water tower. Fully instanced rendering for the 45–60 FPS target on integrated graphics; Low quality mode for ~30 FPS.
+- **City** — instanced roads (red main roads wider than black branch roads), footpaths and lane markings that stop cleanly at junctions (no bars across crossings), 850 road-frontage buildings oriented along their street with generated facades and colourful shop awnings, trees, street lights, a mosque with minaret and a water tower. Fully instanced rendering for the 45–60 FPS target on integrated graphics; Low quality mode for ~30 FPS.
 - **HUD** — analogue-style speedometer (with digital readout), gear indicator (N/R/1/2/3/4) with shift-up flash, RPM bar FPS counter, camera-mode chip, pause/reset buttons, and a live **minimap** showing the real road network, buildings, traffic, your position/heading, nearby road name and zoom controls.
 - **Menus** — main menu (Start Driving, Vehicle Selection with 8 colours, Map Selection, Settings, Credits), pause menu, and settings for graphics quality/shadows, render distance (fog), traffic density, car damage on/off, volume and camera sensitivity.
 - **Sound** — synthesized engine (RPM follows the selected gear, so pitch drops at each shift), gearbox clunk, horn and city ambience with a volume control. No audio files needed.
 - **Session stats** — HUD shows trip odometer and session top speed under the fuel gauge.
 - **Credit** — “Made by **MDHH GROUP**” (mdhh-group.netlify.app) in the main menu footer, pause menu and Credits tab.
 
+## 🌉 New map: overbridge + ramps + toll plaza (v1.11)
+
+The world now follows the new **`road_network-2.png`**:
+
+- **🔴 Red roads = main roads** — drawn a bit wider than the black branch roads (primary avenues ~14 m, secondary main ~12 m).
+- **⚫ Black roads = shakha (branch) roads** — tertiary/sector roads ~10 m / 8.5 m.
+- **🟡 Yellow = overbridge** — an elevated deck **6 m above the ground**, with edge beams, guard rails and concrete pillars. Red/black roads pass **underneath** it (there is a separate level — you can drive under the bridge while traffic crosses on top).
+- **🟢 Green = overbridge ramps** — the entry/exit ramps up and down to the deck.
+- **🛂 Toll plaza** — when you finish climbing a ramp onto the deck, or finish descending back to the ground, a toll barrier stops you for **3 seconds** (blue “TOLL PLAZA” countdown box above the speedometer) before you continue.
+- The minimap colours the deck **yellow** and the ramps **green** so you can spot the overbridge at a glance. Traffic also uses the deck/ramps (it stays on its level at crossings).
+
+Re-generate `roads.geojson` from the PNG anytime with:
+
+```bash
+pip install pillow numpy
+python3 scripts/classify-road-network.py
+```
+
 ## 🗺️ Map data: built from the supplied `road_network.png`
 
-The game loads its world from **`public/maps/uttara/roads.geojson`** and **`buildings.geojson`** — no runtime dependency on any external API. The loader (`src/maps/loadNetwork.ts`) projects lon/lat to local metres, builds the junction graph, and classifies roads by the line thickness measured during digitization (primary avenues → 14 m wide, secondary → 12 m, tertiary → 10 m, sector roads → 8.5 m), preserving connectivity so traffic can route everywhere.
+The game loads its world from **`public/maps/uttara/roads.geojson`** and **`buildings.geojson`** — no runtime dependency on any external API. The loader (`src/maps/loadNetwork.ts`) projects lon/lat to local metres, builds the junction graph, classifies roads (primary avenues → 14 m wide, secondary → 12 m incl. the red main roads, tertiary → 10 m, sector roads → 8.5 m), snaps junctions together, and adds the elevated overbridge/ramps traced from the yellow/green pixels of `road_network-2.png` (ramp heights are interpolated 0 m ↔ 6 m between the ground and deck anchors). Connectivity is preserved so traffic can route everywhere (98% of nodes reachable from spawn, including 249/255 deck nodes).
 
 The bundled GeoJSON was generated by **`scripts/digitize-road-network.py`** from the user-supplied **`public/maps/uttara/road_network.png`**: threshold → skeleton thinning → junction tracing → simplification. The result reproduces the image's layout faithfully — the Uttara sector grids (west/south-west), the central **Jashimuddin Avenue** corridor, the southern **Sonargaon Janapath** curve, and the sparser eastern roads. An overlay render of the digitized network was visually compared against the original PNG.
 

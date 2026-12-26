@@ -7,6 +7,7 @@ import { input } from '../systems/input';
 import { sound } from '../systems/sound';
 import { useGameStore } from '../stores/useGameStore';
 import { SPAWN as SPAWN_POS } from '../utils/geo';
+import { groundHeightAt, groundSlopeAt } from '../utils/groundHeight';
 import { createSedanGeometries, Sedan, DetailedWheel, makeClusterTexture, makeTouchscreenTexture, makeLogoTexture } from './carModel';
 import { getFuelStations } from '../components/fuelStationData';
 
@@ -29,6 +30,8 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
   const fpsAcc = useRef({ frames: 0, time: 0 });
   const crashCooldown = useRef(0);
   const wasEngineOn = useRef(true);
+  const prevGroundY = useRef(0);
+  const tollCooldown = useRef(0);
   const { camera } = useThree();
   const color = useGameStore((s) => s.carColor);
   const geometries = useMemo(() => createSedanGeometries(), []);
@@ -58,14 +61,16 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     if (p.resetRequested) {
       p.resetRequested = false;
-      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08;
+      p.pos.copy(SPAWN); p.heading = SPAWN_POS.heading; p.speed = 0; p.steer = 0; p.fuel = 100; p.damage = 0; p.refuelling = false; p.towed = false; p.gear = 1; p.rpm = 0.08; p.tollTimer = 0; prevGroundY.current = 0;
     }
 
-    const accelIn = playing && !p.towed && input.accel();
-    const brakeIn = playing && !p.towed && input.brake();
-    const leftIn = playing && !p.towed && input.left();
-    const rightIn = playing && !p.towed && input.right();
-    const hand = playing && !p.towed && input.handbrake();
+    let accelIn = playing && !p.towed && input.accel();
+    let brakeIn = playing && !p.towed && input.brake();
+    let leftIn = playing && !p.towed && input.left();
+    let rightIn = playing && !p.towed && input.right();
+    let hand = playing && !p.towed && input.handbrake();
+    // toll plaza: controls frozen while the barrier countdown runs
+    if (playing && p.tollTimer > 0) { p.tollTimer -= dt; accelIn = brakeIn = leftIn = rightIn = hand = false; }
     p.throttle = accelIn ? 1 : 0;
     p.braking = brakeIn || hand;
 
@@ -128,6 +133,10 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       const dec = 13 * dt;
       p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
     }
+    if (p.tollTimer > 0) { // held at the toll barrier
+      const dec = 16 * dt;
+      p.speed = Math.abs(p.speed) <= dec ? 0 : p.speed - Math.sign(p.speed) * dec;
+    }
     // drag + rolling resistance
     p.speed -= p.speed * (accelIn ? 0.06 : 0.32) * dt; // low drag at full throttle so the car reaches its 120 km/h limit; engine braking when coasting
     if (!accelIn && !brakeIn && Math.abs(p.speed) < 0.6) p.speed *= Math.pow(0.02, dt);
@@ -182,6 +191,21 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
 
     } // end collision block (skipped while towed)
 
+    // --- elevation: ride the deck/ramps; toll plaza when changing level ---
+    let slopePitch = 0;
+    if (!p.towed) {
+      const gy = groundHeightAt(network, p.pos.x, p.pos.z, p.heading, p.pos.y);
+      p.pos.y += (gy - p.pos.y) * Math.min(1, dt * 10);
+      slopePitch = groundSlopeAt(network, p.pos.x, p.pos.z, p.heading, gy);
+      tollCooldown.current -= dt;
+      if (playing && p.tollTimer <= 0 && tollCooldown.current <= 0) {
+        const crossedUp = prevGroundY.current < 5.4 && gy >= 5.4; // reached the deck
+        const crossedDown = prevGroundY.current > 0.6 && gy <= 0.6; // back on the ground
+        if (crossedUp || crossedDown) { p.tollTimer = 3; tollCooldown.current = 9; sound.shift(0.6); }
+      }
+      prevGroundY.current = gy;
+    }
+
     // --- fuel pump: refuel + repair while parked at a station ---
     p.refuelling = false;
     if (playing && !p.towed) {
@@ -198,12 +222,12 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
     }
 
     // --- apply visuals ---
-    group.current.position.set(p.pos.x, 0, p.pos.z);
+    group.current.position.set(p.pos.x, p.pos.y, p.pos.z);
     group.current.rotation.y = p.heading;
     const speedNorm = Math.min(1, Math.abs(p.speed) / MAX_SPEED);
     body.current.position.y = Math.sin(state.clock.elapsedTime * 26) * 0.008 * speedNorm + (accelIn ? -0.015 : 0);
     const shake = dmgNorm > 0.15 ? Math.sin(state.clock.elapsedTime * 29) * 0.06 * dmgNorm * (Math.abs(p.speed) > 1 ? 1 : 0.4) : 0;
-    body.current.rotation.x = THREE.MathUtils.lerp(body.current.rotation.x, (accelIn ? 0.02 : brakeIn ? -0.025 : 0) + dmgNorm * 0.035, dt * 6);
+    body.current.rotation.x = THREE.MathUtils.lerp(body.current.rotation.x, (accelIn ? 0.02 : brakeIn ? -0.025 : 0) + dmgNorm * 0.035 - slopePitch * 0.9, dt * 6);
     body.current.rotation.z = THREE.MathUtils.lerp(body.current.rotation.z, -p.steer * Math.min(1, Math.abs(p.speed) / 14) * 0.05 + shake * 0.18, dt * 5);
     wheelSpin.current += (p.speed * dt) / 0.34;
     spinRefs.current.forEach((g) => { if (g) g.rotation.x = wheelSpin.current; });
@@ -229,7 +253,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
           st.vy = 1.1 + Math.random() * 0.9;
           if (smoking) {
             const lx = 0.45, lz = 1.55;
-            sp.position.set(p.pos.x + lx * cosH + lz * sinH, 1.0, p.pos.z - lx * sinH + lz * cosH);
+            sp.position.set(p.pos.x + lx * cosH + lz * sinH, p.pos.y + 1.0, p.pos.z - lx * sinH + lz * cosH);
             mat.color.set(p.damage > 65 ? '#66665f' : '#9a9da0');
             sp.scale.set(0.55, 0.55, 1);
           }
@@ -256,7 +280,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
         camTarget.current.copy(camera.position);
       } else {
         const back = 9.2 + speedNorm * 2.2, up = 3.3 + speedNorm * 0.5;
-        camTarget.current.copy(p.pos).addScaledVector(fwd, -back); camTarget.current.y = up;
+        camTarget.current.copy(p.pos).addScaledVector(fwd, -back); camTarget.current.y = p.pos.y + up;
         // simple camera collision: lift above rooftops if inside a footprint
         for (const bd of network.buildings) {
           const cdx = camTarget.current.x - bd.x, cdz = camTarget.current.z - bd.z;
@@ -268,7 +292,7 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
         const k = 1 - Math.exp(-4.2 * sens * dt);
         camera.position.lerp(camTarget.current, camera.position.lengthSq() === 0 ? 1 : k);
         if (camera.position.distanceTo(p.pos) < 4) camera.position.copy(camTarget.current);
-        lookTarget.current.lerp(new THREE.Vector3(p.pos.x + fwd.x * 7, 1.25, p.pos.z + fwd.z * 7), 1 - Math.exp(-8 * dt));
+        lookTarget.current.lerp(new THREE.Vector3(p.pos.x + fwd.x * 7, p.pos.y + 1.25, p.pos.z + fwd.z * 7), 1 - Math.exp(-8 * dt));
         camera.lookAt(lookTarget.current);
       }
     }
@@ -298,8 +322,9 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       const rpmPct = Math.round(p.rpm * 100);
       const odo = Math.round((p.distanceM / 1000) * 10) / 10;
       const topKmh = Math.round(p.topSpeedKmh);
-      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || store.rpm !== rpmPct || store.odometerKm !== odo || store.topSpeedKmh !== topKmh || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling || store.towed !== p.towed) {
-        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear, rpm: rpmPct, odometerKm: odo, topSpeedKmh: topKmh, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling, towed: p.towed });
+      const tollSec = Math.max(0, Math.ceil(p.tollTimer));
+      if (store.speedKmh !== Math.round(Math.abs(p.speed) * 3.6) || store.gear !== gear || store.rpm !== rpmPct || store.odometerKm !== odo || store.topSpeedKmh !== topKmh || store.tollSec !== tollSec || Math.abs(store.fuel - p.fuel) > 0.4 || store.fps !== p.fps || store.damage !== dmgRounded || store.refuelling !== p.refuelling || store.towed !== p.towed) {
+        store.set({ speedKmh: Math.round(Math.abs(p.speed) * 3.6), gear, rpm: rpmPct, odometerKm: odo, topSpeedKmh: topKmh, tollSec, fuel: Math.max(0, Math.round(p.fuel)), fps: p.fps, damage: dmgRounded, refuelling: p.refuelling, towed: p.towed });
       }
     }
   });

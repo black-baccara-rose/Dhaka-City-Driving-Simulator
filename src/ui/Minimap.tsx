@@ -35,7 +35,7 @@ export default function Minimap({ network }: { network: UttaraNetwork }) {
       }
       // roads
       for (const e of network.edges) {
-        g.strokeStyle = e.avenue ? '#d8d3b8' : '#9aa48f';
+        g.strokeStyle = e.cls === 'deck' ? '#ffd54f' : e.cls === 'ramp' ? '#69d97a' : e.avenue ? '#d8d3b8' : '#9aa48f';
         g.lineWidth = Math.max(1, e.width * s * 0.8);
         g.beginPath(); g.moveTo(X(e.ax), Y(e.az)); g.lineTo(X(e.bx), Y(e.bz)); g.stroke();
       }
