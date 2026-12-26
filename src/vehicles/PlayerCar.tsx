@@ -282,10 +282,14 @@ export default function PlayerCar({ network }: { network: UttaraNetwork }) {
       slopeSmooth.current += (rawSlope - slopeSmooth.current) * Math.min(1, dt * 5);
       slopePitch = slopeSmooth.current;
       tollCooldown.current -= dt;
+      // toll plaza sits mid-ramp (middle of the green line): stop when the
+      // car reaches the gate at its own level, whichever direction it climbs
       if (playing && p.tollTimer <= 0 && tollCooldown.current <= 0) {
-        const crossedUp = prevGroundY.current < 5.4 && gy >= 5.4; // reached the deck
-        const crossedDown = prevGroundY.current > 0.6 && gy <= 0.6; // back on the ground
-        if (crossedUp || crossedDown) { p.tollTimer = 3; tollCooldown.current = 9; sound.shift(0.6); }
+        for (const t of network.tolls) {
+          if (Math.abs(p.pos.y - t.y) < 2.2 && Math.hypot(p.pos.x - t.x, p.pos.z - t.z) < 7) {
+            p.tollTimer = 3; tollCooldown.current = 10; sound.shift(0.6); break;
+          }
+        }
       }
       prevGroundY.current = gy;
     }

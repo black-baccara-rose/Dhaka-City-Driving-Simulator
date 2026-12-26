@@ -103,8 +103,8 @@ function TollGate({ toll }: { toll: TollPoint }) {
       </mesh>
 
       {/* toll booth on its island (left edge, driver side for left-hand traffic) */}
-      <mesh position={[-3.9, 0.3, -1.2]} receiveShadow>
-        <boxGeometry args={[2.0, 0.6, 3.6]} />
+      <mesh position={[-3.9, 0.15, -1.2]} receiveShadow>
+        <boxGeometry args={[2.0, 0.9, 3.6]} />
         <meshStandardMaterial color="#c8cdd2" roughness={0.9} />
       </mesh>
       <mesh position={[-3.9, 1.65, -1.2]} castShadow>

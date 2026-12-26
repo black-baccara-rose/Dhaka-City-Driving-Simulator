@@ -96,8 +96,14 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
       const a = at(i), b = at(i + 1);
       if (a === b) continue;
       const yEnd = cls === 'deck' ? DECK_Y : 0;
+      // edge geometry uses the NODE coordinates (not the raw feature points):
+      // when an endpoint snapped to a nearby junction node, the segment now
+      // stretches all the way to that node instead of leaving a visible gap
+      // in the road ribbon at the junction mouth.
+      const nodeA = (nodes as Map<string, any>).get(a);
+      const nodeB = (nodes as Map<string, any>).get(b);
       edges.push({
-        id: id++, a, b, ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z,
+        id: id++, a, b, ax: nodeA.x, az: nodeA.z, bx: nodeB.x, bz: nodeB.z,
         width, name: props.name ?? 'Uttara road', oneway, avenue: width >= 11,
         cls, yA: yEnd, yB: yEnd,
       });
@@ -122,15 +128,113 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
   // A real ramp needs run-up, so drop anchor-to-anchor ramp edges < 12 m
   // (from both the edge list and the routing adjacency).
   const edgeLenOf = (e: MapEdge) => Math.hypot(e.bx - e.ax, e.bz - e.az);
-  for (let i = edges.length - 1; i >= 0; i--) {
+  const oppositeAnchors = (e: MapEdge) =>
+    (deckTouch.has(e.a) && groundTouch.has(e.b)) || (groundTouch.has(e.a) && deckTouch.has(e.b));
+  const removeRampEdgeAt = (i: number) => {
     const e = edges[i];
-    if (e.cls !== 'ramp' || edgeLenOf(e) >= 12) continue;
-    const opposite = (deckTouch.has(e.a) && groundTouch.has(e.b)) || (groundTouch.has(e.a) && deckTouch.has(e.b));
-    if (!opposite) continue;
     edges.splice(i, 1);
     for (const [u, v] of [[e.a, e.b], [e.b, e.a]] as const) {
       const arr = adjacency.get(u); if (!arr) continue;
       const ix = arr.indexOf(v); if (ix >= 0) arr.splice(ix, 1);
+    }
+  };
+  for (let i = edges.length - 1; i >= 0; i--) {
+    const e = edges[i];
+    if (e.cls !== 'ramp' || edgeLenOf(e) >= 12 || !oppositeAnchors(e)) continue;
+    removeRampEdgeAt(i);
+  }
+  // Longer anchor-to-anchor shortcuts (< 40 m: a 6 m climb at sensible grade
+  // needs more run than that) are dropped too — but only when the ramp graph
+  // stays connected without them. A shortcut that is the ONLY join between
+  // the deck and its ramp (short green connectors where the paint changes
+  // colour right at the junction) is kept despite its steeper grade.
+  {
+    const adj2 = new Map<string, string[]>();
+    const add2 = (u: string, v: string) => {
+      if (!adj2.has(u)) adj2.set(u, []);
+      adj2.get(u)!.push(v);
+    };
+    for (const e of edges) {
+      if (e.cls !== 'ramp' || (edgeLenOf(e) < 40 && oppositeAnchors(e))) continue;
+      add2(e.a, e.b); add2(e.b, e.a);
+    }
+    const compId = new Map<string, number>();
+    let cid = 0;
+    adj2.forEach((_v, n) => {
+      if (compId.has(n)) return;
+      const stack = [n];
+      compId.set(n, cid);
+      while (stack.length) {
+        const u = stack.pop()!;
+        for (const w of adj2.get(u) ?? []) {
+          if (!compId.has(w)) { compId.set(w, cid); stack.push(w); }
+        }
+      }
+      cid++;
+    });
+    for (let i = edges.length - 1; i >= 0; i--) {
+      const e = edges[i];
+      if (e.cls !== 'ramp' || edgeLenOf(e) >= 40 || !oppositeAnchors(e)) continue;
+      if (compId.get(e.a) !== undefined && compId.get(e.a) === compId.get(e.b)) removeRampEdgeAt(i);
+    }
+  }
+  // Stitch dangling deck tips across paint gaps: where the yellow line is
+  // overdrawn by other colours the skeleton trace breaks, leaving a visible
+  // gap in the deck ribbon (and a graph component traffic cannot reach).
+  // Connect nearest degree-1 tips of separate deck components (<= 130 m)
+  // with a straight deck edge between the canonical junction nodes.
+  {
+    const deckAdj = new Map<string, string[]>();
+    const dAdd = (u: string, v: string) => {
+      if (!deckAdj.has(u)) deckAdj.set(u, []);
+      deckAdj.get(u)!.push(v);
+    };
+    for (const e of edges) if (e.cls === 'deck') { dAdd(e.a, e.b); dAdd(e.b, e.a); }
+    const compOf = new Map<string, number>();
+    let nc = 0;
+    deckAdj.forEach((_v, n) => {
+      if (compOf.has(n)) return;
+      const stack = [n];
+      compOf.set(n, nc);
+      while (stack.length) {
+        const u = stack.pop()!;
+        for (const w of deckAdj.get(u) ?? []) {
+          if (!compOf.has(w)) { compOf.set(w, nc); stack.push(w); }
+        }
+      }
+      nc++;
+    });
+    if (nc > 1) {
+      const tips: { id: string; c: number }[] = [];
+      deckAdj.forEach((ns, n) => {
+        if (ns.length === 1) tips.push({ id: n, c: compOf.get(n)! });
+      });
+      const usedTips = new Set<string>();
+      const joins: [string, string][] = [];
+      for (const t of tips) {
+        if (usedTips.has(t.id)) continue;
+        const nt = (nodes as Map<string, any>).get(t.id);
+        let bestId: string | null = null, bestD = 130;
+        for (const o of tips) {
+          if (o.c === t.c || usedTips.has(o.id)) continue;
+          const no = (nodes as Map<string, any>).get(o.id);
+          const d = Math.hypot(nt.x - no.x, nt.z - no.z);
+          if (d < bestD) { bestD = d; bestId = o.id; }
+        }
+        if (bestId) { joins.push([t.id, bestId]); usedTips.add(t.id); usedTips.add(bestId); }
+      }
+      for (const [u, v] of joins) {
+        const nu = (nodes as Map<string, any>).get(u), nv = (nodes as Map<string, any>).get(v);
+        edges.push({
+          id: edges.length, a: u, b: v, ax: nu.x, az: nu.z, bx: nv.x, bz: nv.z,
+          width: 12, name: 'Overbridge', oneway: false, avenue: true,
+          cls: 'deck', yA: DECK_Y, yB: DECK_Y,
+        });
+        if (!adjacency.has(u)) adjacency.set(u, []);
+        if (!adjacency.has(v)) adjacency.set(v, []);
+        adjacency.get(u)!.push(v);
+        adjacency.get(v)!.push(u);
+      }
     }
   }
   const rampAdj = new Map<string, { to: string; len: number }[]>();
@@ -191,21 +295,37 @@ function networkFromRoadsGeoJSON(gj: any): UttaraNetwork | null {
     rampHeight.clear(); next.forEach((v, k) => rampHeight.set(k, v));
   }
   for (const e of edges) if (e.cls === 'ramp') { e.yA = rampHeight.get(e.a) ?? e.yA; e.yB = rampHeight.get(e.b) ?? e.yB; }
-  // toll plazas at both ends of every ramp (deck boundary + ground boundary)
+  // toll plaza in the MIDDLE of each ramp's green line: one toll per ramp
+  // component, at the node equidistant (along the ramp graph) from its
+  // ground anchor and its deck anchor — i.e. half-way up the climb (y ≈ 3 m).
   const tolls: TollPoint[] = [];
-  const seenToll = new Set<string>();
+  const tollSeen = new Set<string>();
   rampAdj.forEach((_v, n) => {
-    const isTop = distDeck.get(n) === 0, isBot = distGround.get(n) === 0;
-    if (!isTop && !isBot) return;
-    const node = (nodes as Map<string, any>).get(n);
-    const key = `${Math.round(node.x / 25)},${Math.round(node.z / 25)},${isTop ? 't' : 'b'}`;
-    if (seenToll.has(key)) return;
-    seenToll.add(key);
+    if (tollSeen.has(n)) return;
+    const comp: string[] = [];
+    const stack = [n];
+    tollSeen.add(n);
+    while (stack.length) {
+      const u = stack.pop()!;
+      comp.push(u);
+      for (const { to } of rampAdj.get(u) ?? []) {
+        if (!tollSeen.has(to)) { tollSeen.add(to); stack.push(to); }
+      }
+    }
+    let best: string | null = null, bestScore = Infinity;
+    for (const cn of comp) {
+      const dd = distDeck.get(cn), dg = distGround.get(cn);
+      if (dd === undefined || dg === undefined) continue; // need both anchors
+      const s = Math.abs(dd - dg);
+      if (s < bestScore) { bestScore = s; best = cn; }
+    }
+    if (!best) return; // ramp fragment without a full climb: no toll
+    const node = (nodes as Map<string, any>).get(best);
     let ry = 0;
     for (const e of edges) {
-      if (e.cls === 'ramp' && (e.a === n || e.b === n)) { ry = Math.atan2(e.bx - e.ax, e.bz - e.az); break; }
+      if (e.cls === 'ramp' && (e.a === best || e.b === best)) { ry = Math.atan2(e.bx - e.ax, e.bz - e.az); break; }
     }
-    tolls.push({ x: node.x, z: node.z, y: isTop ? DECK_Y : 0, ry });
+    tolls.push({ x: node.x, z: node.z, y: rampHeight.get(best) ?? DECK_Y / 2, ry });
   });
   // Signalize only major junctions: degree >= 3 with at least two avenue-class
   // roads meeting, spaced at least 180 m apart (the digitized PNG network has a
